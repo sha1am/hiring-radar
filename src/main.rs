@@ -62,7 +62,8 @@ async fn main() -> anyhow::Result<()> {
     let auth = auth::Auth::from_env(&cfg.server.base_url)?;
 
     // DB path is env-driven so the container can keep state on a mounted volume.
-    let db_path = std::env::var("RADAR_DB").unwrap_or_else(|_| "hiring.db".into());
+    let mut db_path = std::env::var("RADAR_DB").unwrap_or_else(|_| "hiring.db".into());
+    let backup = storage::Backup::restore(&mut db_path).await?;
     let pool = db::connect(&format!("sqlite:{db_path}?mode=rwc")).await?;
     tracing::info!(db = %db_path, "database ready");
 
@@ -331,7 +332,10 @@ async fn main() -> anyhow::Result<()> {
     // ---- dashboard ----
     let listener = TcpListener::bind(&cfg.server.bind).await?;
     tracing::info!("dashboard on {}", cfg.server.base_url);
-    axum::serve(listener, web::router(state, auth)).await?;
+    if let Some(store) = &backup {
+        store.clone().start(pool.clone());
+    }
+    axum::serve(listener, web::router(state, auth, backup)).await?;
     Ok(())
 }
 

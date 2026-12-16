@@ -13,6 +13,7 @@
 
 use crate::db;
 use crate::state::AppState;
+use crate::storage::{self, Backup};
 use axum::extract::{DefaultBodyLimit, Multipart, State};
 use axum::http::StatusCode;
 use axum::response::sse::{Event, KeepAlive, Sse};
@@ -22,6 +23,7 @@ use axum::Router;
 use futures::stream::StreamExt;
 use std::convert::Infallible;
 use std::path::PathBuf;
+use std::sync::Arc;
 use tokio_stream::wrappers::BroadcastStream;
 use tower_http::services::{ServeDir, ServeFile};
 
@@ -32,22 +34,50 @@ fn ui_dir() -> PathBuf {
     PathBuf::from(std::env::var("RADAR_UI_DIR").unwrap_or_else(|_| "frontend/dist".into()))
 }
 
-pub fn router(state: AppState, auth: crate::auth::Auth) -> Router {
+pub fn router(state: AppState, auth: crate::auth::Auth, backup: Option<Arc<Backup>>) -> Router {
     let pool = state.pool.clone();
-    auth.protect(dashboard(state)).route(
-        "/healthz",
-        get(move || async move {
-            if sqlx::query("SELECT 1 FROM settings LIMIT 1")
-                .fetch_one(&pool)
-                .await
-                .is_ok()
-            {
-                StatusCode::OK
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            }
-        }),
-    )
+    let status = state.status.clone();
+    let checkpoint = backup.clone();
+    let mut private = dashboard(state);
+    if let Some(store) = backup {
+        private = private.layer(axum::middleware::from_fn_with_state(
+            (store, pool.clone()),
+            storage::persist_changes,
+        ));
+    }
+    // Anonymous deployment probes return only a status code. Job titles,
+    // counts, configuration and per-source errors stay behind sign-in.
+    auth.protect(private)
+        .route(
+            "/readyz",
+            get(move || async move {
+                let fetched = status
+                    .read()
+                    .await
+                    .sources
+                    .values()
+                    .any(|s| s.total_fetched > 0);
+                if fetched && checkpoint.as_ref().is_none_or(|backup| backup.synced()) {
+                    StatusCode::NO_CONTENT
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        )
+        .route(
+            "/healthz",
+            get(move || async move {
+                if sqlx::query("SELECT 1 FROM settings LIMIT 1")
+                    .fetch_one(&pool)
+                    .await
+                    .is_ok()
+                {
+                    StatusCode::OK
+                } else {
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        )
 }
 
 fn dashboard(state: AppState) -> Router {

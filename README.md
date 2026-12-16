@@ -49,7 +49,7 @@ all sessions. Sessions also expire after 24 hours or when you sign out.
 Keep local Docker bound to loopback. Hosted deployments need HTTPS and
 `RADAR_BASE_URL` set to the exact public origin. Render supplies this through
 `RENDER_EXTERNAL_URL`. Browser writes require a matching Origin. Only the
-login page and a data-free readiness check at `/healthz` are public.
+login page and data-free checks at `/healthz` and `/readyz` are public.
 For Vite development, set `RADAR_BASE_URL=http://127.0.0.1:5173` on the
 backend and use that exact address in the browser.
 
@@ -60,8 +60,30 @@ Use the output of `./scripts/create-key.py` to set `RADAR_ACCESS_SHA256`
 in the Render dashboard. Do not upload the key file, local config, or .env.
 The hosted configuration uses public job boards and dashboard-only alerts.
 Free Render instances sleep when idle. The local SQLite file is ephemeral
-on this tier. For durable history use external persistence or a mounted
-volume on a host with persistent storage.
+on this tier. For durable history, the Render service uses a private backup Site. Keep this
+Site restricted to the owner. Local Docker still uses its named volume.
+
+The hosted service restores the last compressed SQLite snapshot on startup.
+It checkpoints after the first minute and every nine minutes while awake.
+Authenticated edits also trigger a checkpoint. A failed restore stops startup
+to protect the remote data. A conflicting write fails instead of replacing
+a newer snapshot. A single instance is required. Snapshot size is capped at
+32 MiB compressed, 192 MiB expanded. The hosted starter config prunes unacted
+listings after seven days.
+
+To pair or rotate storage, keep the Render-generated `RADAR_STORAGE_SEED`
+private. Read `/api/storage/public-key` while signed in and pass that public
+value to `cargo run --locked --example seal-storage -- PUBLIC_KEY`. Supply
+the private Site service token through secure standard input. Set the encrypted
+output as `RADAR_STORAGE_SEALED` and the Site HTTPS URL ending in `/snapshot`
+as `RADAR_STORAGE_URL` in Render. Keep both outside the source tree.
+A new seed requires resealing. Verify a normal start and a subsequent restart
+before relying on a new pairing.
+
+The scheduled production check on the default GitHub branch wakes the web
+service every three hours. Startup runs the crawlers. The check tests anonymous
+access restrictions and waits for a successful fetch and database checkpoint.
+No login or storage credentials are supplied to GitHub Actions.
 
 ## The one interesting problem
 
