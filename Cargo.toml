@@ -32,6 +32,9 @@ chrono = { version = "0.4", default-features = false, features = ["std"] }
 # Pure-Rust PDF text extraction for resume upload. Text-layer only: a scanned
 # resume yields nothing, which the UI reports rather than silently accepting.
 pdf-extract = "0.7"
+crypto_box = { version = "0.9", features = ["seal"] }
+flate2 = "1"
+hex = "0.4"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

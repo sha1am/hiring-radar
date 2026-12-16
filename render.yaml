@@ -14,3 +14,5 @@ services:
         value: /data/hiring.db
       - key: RADAR_ACCESS_SHA256
         sync: false
+      - key: RADAR_STORAGE_SEED
+        generateValue: true

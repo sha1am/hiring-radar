@@ -19,6 +19,7 @@ mod settings;
 mod sources;
 mod state;
 mod status;
+mod storage;
 mod tags;
 mod text;
 mod timeparse;

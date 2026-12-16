@@ -56,6 +56,7 @@ fn dashboard(state: AppState) -> Router {
 
     let api = Router::new()
         .route("/events", get(events))
+        .route("/api/storage/public-key", get(crate::storage::public_key))
         .route(
             "/settings/resume",
             // A PDF resume comfortably exceeds axum's 2MB default.
