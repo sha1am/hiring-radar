@@ -19,3 +19,6 @@ config.railway.toml
 # Frontend build inputs the image builds for itself.
 frontend/node_modules/
 frontend/dist/
+node_modules/
+.env.*
+.railway/

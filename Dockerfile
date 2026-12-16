@@ -34,12 +34,12 @@ RUN apt-get update \
 COPY Cargo.toml Cargo.lock ./
 RUN mkdir -p src \
  && echo 'fn main() {}' > src/main.rs \
- && cargo build --release \
+ && cargo build --locked --release \
  && rm -rf src
 
 COPY src ./src
 RUN touch src/main.rs \
- && cargo build --release \
+ && cargo build --locked --release \
  && (strip target/release/hiring-radar || true)
 
 # ---------- runtime ----------
@@ -66,6 +66,7 @@ COPY --from=ui /ui/dist /app/ui
 # the host takes effect on the next crawl — no rebuild, no restart. Baking them
 # in as well means the image still works when run without compose.
 COPY companies /app/companies
+COPY config.render.toml /app/config.render.toml
 
 USER radar
 WORKDIR /app
@@ -81,10 +82,10 @@ ENV RADAR_CONFIG=/app/config.toml \
 VOLUME ["/data"]
 EXPOSE 8080
 
-# /api/status, not /: the SPA's index.html is a static file that would come back
+# /healthz, not /: the SPA's index.html is a static file that would come back
 # 200 even with the database gone. The API answering means the process is
 # actually working.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD curl -fsS http://127.0.0.1:8080/api/status > /dev/null || exit 1
+  CMD curl -fsS http://127.0.0.1:8080/healthz > /dev/null || exit 1
 
 CMD ["hiring-radar"]

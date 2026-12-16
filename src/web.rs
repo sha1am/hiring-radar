@@ -32,7 +32,25 @@ fn ui_dir() -> PathBuf {
     PathBuf::from(std::env::var("RADAR_UI_DIR").unwrap_or_else(|_| "frontend/dist".into()))
 }
 
-pub fn router(state: AppState) -> Router {
+pub fn router(state: AppState, auth: crate::auth::Auth) -> Router {
+    let pool = state.pool.clone();
+    auth.protect(dashboard(state)).route(
+        "/healthz",
+        get(move || async move {
+            if sqlx::query("SELECT 1 FROM settings LIMIT 1")
+                .fetch_one(&pool)
+                .await
+                .is_ok()
+            {
+                StatusCode::OK
+            } else {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
+        }),
+    )
+}
+
+fn dashboard(state: AppState) -> Router {
     let dir = ui_dir();
     let index = dir.join("index.html");
 

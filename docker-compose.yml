@@ -11,8 +11,7 @@ services:
     restart: unless-stopped
 
     # Published to loopback only. The process inside binds 0.0.0.0 because it
-    # must, but the dashboard has no authentication — do not change the left
-    # side of this mapping to 0.0.0.0 without putting an auth proxy in front.
+    # must. Keep HTTP local. Use a TLS-terminating proxy for remote access.
     ports:
       - "127.0.0.1:8080:8080"
 

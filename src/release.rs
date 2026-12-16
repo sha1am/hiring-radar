@@ -29,6 +29,12 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
         tracing::debug!(expired, "candidates expired");
     }
 
+    // Dashboard-only installations have no outbound channel. Do not claim
+    // alert slots or mark matches undeliverable for an unconfigured transport.
+    if state.cfg.ntfy.topic.trim().is_empty() && state.cfg.email.smtp_password.is_none() {
+        return Ok(());
+    }
+
     // 2. How many of this hour's slots remain?
     let used = db::budget_used(&state.pool).await?;
     let mut remaining = rel.per_hour_cap - used;
@@ -231,6 +237,9 @@ mod tests {
 
 /// Hourly digest of marginal-tier matches. Small, separate from the instant path.
 pub async fn digest(state: &AppState) -> anyhow::Result<()> {
+    if state.cfg.email.smtp_password.is_none() {
+        return Ok(());
+    }
     let mut batch = db::digest_batch(&state.pool, 50).await?;
     if batch.is_empty() {
         return Ok(());

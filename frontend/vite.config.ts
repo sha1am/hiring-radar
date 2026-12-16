@@ -15,6 +15,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
+      '/login': 'http://127.0.0.1:8080',
+      '/logout': 'http://127.0.0.1:8080',
       '/api': 'http://127.0.0.1:8080',
       '/events': 'http://127.0.0.1:8080',
       '/settings/resume': 'http://127.0.0.1:8080',

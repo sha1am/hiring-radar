@@ -11,6 +11,10 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
     headers: { 'content-type': 'application/json', ...(init?.headers ?? {}) },
   })
+  if (res.status === 401) {
+    window.location.replace('/login')
+    throw new Error('Sign in to continue')
+  }
   if (!res.ok) {
     let detail = `HTTP ${res.status}`
     try {

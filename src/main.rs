@@ -1,5 +1,6 @@
 mod api;
 mod ats;
+mod auth;
 mod classify;
 mod config;
 mod db;
@@ -57,7 +58,7 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg_path = std::env::var("RADAR_CONFIG").unwrap_or_else(|_| "config.toml".into());
     let cfg = Arc::new(Config::load(&cfg_path)?);
-    tracing::info!("loaded config for {}", cfg.profile.name);
+    let auth = auth::Auth::from_env(&cfg.server.base_url)?;
 
     // DB path is env-driven so the container can keep state on a mounted volume.
     let db_path = std::env::var("RADAR_DB").unwrap_or_else(|_| "hiring.db".into());
@@ -329,7 +330,7 @@ async fn main() -> anyhow::Result<()> {
     // ---- dashboard ----
     let listener = TcpListener::bind(&cfg.server.bind).await?;
     tracing::info!("dashboard on {}", cfg.server.base_url);
-    axum::serve(listener, web::router(state)).await?;
+    axum::serve(listener, web::router(state, auth)).await?;
     Ok(())
 }
 

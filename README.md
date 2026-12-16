@@ -15,10 +15,11 @@ Rust, SQLite, one container, $0 to run.
 ```bash
 cp config.example.toml config.toml   # your profile, boards, ntfy topic, smtp user
 cp .env.example .env                 # SMTP_PASSWORD, and LI_* only if you use voyager
+./scripts/create-key.py | grep ^RADAR_ACCESS_SHA256= >> .env
 docker compose up -d --build
 ```
 
-Dashboard on <http://127.0.0.1:8080>. That's the whole operating procedure —
+Sign in at <http://127.0.0.1:8080> with the key in `~/.config/hiring-radar/access-key.txt`. That's the whole operating procedure —
 `docker compose up -d` and nothing else. First build compiles ~400 crates;
 after that, source edits rebuild in seconds because dependencies live in their
 own layer.
@@ -36,11 +37,31 @@ The old one is still there under the old name (`docker volume ls`) — nothing i
 lost, but the new instance bootstraps from scratch. That is usually what you
 want after a rename; if not, copy the old volume across before starting.
 
-> **The dashboard has no authentication.** The process inside the container
-> binds `0.0.0.0` because it must, and compose publishes to `127.0.0.1` only.
-> That loopback binding is the only thing standing between the internet and a
-> button that sends email as you. Don't change the left side of the port
-> mapping without putting an auth proxy in front.
+## Owner access and hosting
+
+The server requires a generated owner key. Keep the file private and save the
+key in your password manager. Only its SHA-256 verifier belongs in the server
+environment. Use the generator above, since a short human password would be
+easy to guess offline. To rotate, move the key file aside, rerun the script,
+replace the verifier on the hosting service and redeploy. Restarting invalidates
+all sessions. Sessions also expire after 24 hours or when you sign out.
+
+Keep local Docker bound to loopback. Hosted deployments need HTTPS and
+`RADAR_BASE_URL` set to the exact public origin. Render supplies this through
+`RENDER_EXTERNAL_URL`. Browser writes require a matching Origin. Only the
+login page and a data-free readiness check at `/healthz` are public.
+For Vite development, set `RADAR_BASE_URL=http://127.0.0.1:5173` on the
+backend and use that exact address in the browser.
+
+### Render
+
+The Blueprint in `render.yaml` uses a single free Docker web service.
+Use the output of `./scripts/create-key.py` to set `RADAR_ACCESS_SHA256`
+in the Render dashboard. Do not upload the key file, local config, or .env.
+The hosted configuration uses public job boards and dashboard-only alerts.
+Free Render instances sleep when idle. The local SQLite file is ephemeral
+on this tier. For durable history use external persistence or a mounted
+volume on a host with persistent storage.
 
 ## The one interesting problem
 

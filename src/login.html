@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sign in · Hiring Radar</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;display:grid;place-items:center;min-height:100svh;padding:1.25rem;background:#020617;color:#f1f5f9;font:1rem/1.55 system-ui,sans-serif;color-scheme:dark}
+main{max-width:24rem;width:100%}
+header{display:flex;align-items:center;gap:.7rem;font-weight:650;margin-bottom:2.5rem}
+svg{width:2rem;color:#5eead4}
+h1{font-size:2rem;letter-spacing:-.04em;margin:0}
+p{margin:.5rem 0 2rem;color:#94a3b8}
+label{font-size:.9rem;font-weight:550}
+input,button{width:100%;font:inherit;border-radius:.6rem;padding:.75rem 1rem}
+input{margin:.45rem 0 1rem;background:#0f172a;border:1px solid #334155}
+button{cursor:pointer;background:#e2e8f0;border:0;font-weight:650;color:#020617}
+button:hover{background:#fff}
+:focus-visible{outline:2px solid #5eead4;outline-offset:3px}
+[role=alert]{color:#fda4af;font-size:.9rem;margin:0 0 1rem}
+[role=alert]:empty{display:none}
+</style>
+</head>
+<body>
+<main>
+<header>
+<svg viewBox="0 0 32 32" stroke="currentColor" fill="none" stroke-width="1.5" aria-hidden="true">
+<circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="8" opacity=".5"/><path d="M16 16L26 6"/><circle cx="16" cy="16" r="2" fill="currentColor"/><circle cx="9" cy="12" r="1.6" fill="currentColor"/>
+</svg>Hiring Radar
+</header>
+<h1>Sign in</h1>
+<p>Enter your access key to open your private dashboard.</p>
+<form action="/login" method="post">
+<label for="key">Access key</label>
+<input id="key" type="password" name="key" autocomplete="current-password" required autofocus>
+<div role="alert"><!--error--></div>
+<button type="submit">Sign in</button>
+</form>
+</main>
+</body>
+</html>

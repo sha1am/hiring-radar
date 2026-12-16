@@ -50,6 +50,11 @@ function Nav({
             📡
           </span>
           <span className="text-sm font-semibold tracking-tight text-slate-100">Hiring Radar</span>
+          <form method="post" action="/logout" className="ml-auto">
+            <button type="submit" className="rounded px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-white">
+              Sign out
+            </button>
+          </form>
         </div>
 
         <nav className="flex items-center gap-0.5 overflow-x-auto">

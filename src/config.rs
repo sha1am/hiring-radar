@@ -225,8 +225,10 @@ impl Config {
         let mut cfg: Config = toml::from_str(&text)?;
 
         // Secrets never live in the file; pull them from the environment.
-        cfg.email.smtp_password = std::env::var("SMTP_PASSWORD").ok();
-        cfg.linkedin_voyager.li_at = std::env::var("LI_AT").ok();
+        cfg.email.smtp_password = std::env::var("SMTP_PASSWORD")
+            .ok()
+            .filter(|s| !s.trim().is_empty());
+        cfg.linkedin_voyager.li_at = std::env::var("LI_AT").ok().filter(|s| !s.trim().is_empty());
         cfg.llm.api_key = std::env::var("OPENAI_API_KEY")
             .or_else(|_| std::env::var("RADAR_LLM_API_KEY"))
             .ok()
@@ -239,7 +241,12 @@ impl Config {
         if let Ok(v) = std::env::var("RADAR_BIND") {
             cfg.server.bind = v;
         }
-        if let Ok(v) = std::env::var("RADAR_BASE_URL") {
+        if let Ok(port) = std::env::var("PORT") {
+            cfg.server.bind = format!("0.0.0.0:{}", port.parse::<u16>()?);
+        }
+        if let Ok(v) =
+            std::env::var("RENDER_EXTERNAL_URL").or_else(|_| std::env::var("RADAR_BASE_URL"))
+        {
             cfg.server.base_url = v;
         }
 

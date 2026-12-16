@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: hiring-radar
+    runtime: docker
+    region: singapore
+    plan: free
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /healthz
+    autoDeployTrigger: commit
+    envVars:
+      - key: RADAR_CONFIG
+        value: /app/config.render.toml
+      - key: RADAR_DB
+        value: /data/hiring.db
+      - key: RADAR_ACCESS_SHA256
+        sync: false
