@@ -1,14 +1,29 @@
 # Hiring Radar
 
-Self-hosted radar for hiring posts. It watches your target sources, decides on
-each post *is this a hiring post → how well does it match me → should it
-interrupt me right now*, and the instant a good one lands it pushes your phone
-(ntfy), emails you the record with a ready-to-edit draft, and drops a card on a
-live dashboard. Everything you didn't get alerted about is still on the radar
-view, so the board is useful on the first run rather than empty until something
-new happens to be posted.
+Hiring Radar watches employer boards for new openings and ranks them against
+your titles, locations, technology list and optional résumé. Open **Radar** to
+see recent matches. Use **Apply** to open the employer's form or listing.
+You decide whether to submit an application.
 
-Rust, SQLite, one container, $0 to run.
+**1h** shows only jobs with a source timestamp in the last hour. For Greenhouse
+this is the first publication time, for Lever it is the creation time, and for
+LinkedIn posts it is the post time. A later edit does not reset the clock.
+Wider windows include date-only listings and show “Seen” for unknown dates.
+Those jobs do not trigger first-hour alerts.
+
+### Phone alerts
+
+1. Open **Settings → First-hour phone alerts → Generate a topic**.
+2. In the [ntfy app](https://ntfy.sh/), subscribe to the generated topic and
+   enable notifications. Anyone with this topic can read or send messages.
+3. Save settings. New matches at the score floor or above, plus watched
+   technologies, can now send a push immediately after detection. The default
+   rolling limits are four per hour and one per company. Backfill stays silent.
+
+The topic replaces the configured ntfy topic while this mode is on. Disabling it
+restores the server configuration. The hosted default has no outbound alerts.
+The push service sees the job title, employer, location, match score and links.
+Keep the topic secret and disable it before generating a replacement.
 
 ## Running it
 
@@ -80,10 +95,19 @@ as `RADAR_STORAGE_URL` in Render. Only sealed ciphertext and the endpoint may ap
 A new seed requires resealing. Verify a normal start and a subsequent restart
 before relying on a new pairing.
 
-The scheduled production check on the default GitHub branch wakes the web
-service every three hours. Startup runs the crawlers. The check tests anonymous
-access restrictions and waits for a successful fetch and database checkpoint.
-No login or storage credentials are supplied to GitHub Actions.
+[The scheduled production check](.github/workflows/radar-check.yml) runs at
+minutes 11 and 41 each hour on the default GitHub branch. It checks sign-in
+enforcement, completed board ingestion and checkpoint health without credentials.
+A cold start runs a scan. [Render Free](https://render.com/docs/free) sleeps
+after 15 idle minutes, and [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
+can run late or be disabled after 60 days of inactivity on a public repository.
+While awake, the hosted configuration polls Greenhouse and Lever about every
+three minutes plus crawl time and up to 30 seconds of jitter. Workday runs on
+a 30-minute interval. See **Status** for actual timings and source errors.
+
+To run the offline alert integration test, use `cargo build --locked` followed
+by `python3 scripts/check-fresh-alerts.py`. It uses a temporary database and
+local HTTP fixtures for a job board and a push receiver.
 
 ## The one interesting problem
 

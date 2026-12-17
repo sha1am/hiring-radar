@@ -322,6 +322,37 @@ export function SettingsPanel() {
 
   return (
     <div className="space-y-4 pb-16">
+      <Section title="First-hour phone alerts">
+        <p className="text-sm leading-6 text-slate-400">
+          Get a push for new matches with a timestamp in the last hour. Jobs meeting your score floor
+          or naming a watched technology skip the waiting period. Hourly caps still apply.
+        </p>
+        <p className="text-xs leading-5 text-slate-400">
+          ntfy.sh receives the job title, employer, location, score and link. Anyone with the topic
+          can read or send alerts. Keep it secret.
+        </p>
+        {s.fresh_topic ? (
+          <>
+            <p className="text-sm leading-6 text-slate-300">
+              Subscribe to this topic in the ntfy app, allow notifications, then save your settings.
+              Tap a notification to open the listing.
+            </p>
+            <code className="block select-all break-all rounded-md bg-slate-950 p-3 text-sm text-emerald-300">
+              {s.fresh_topic}
+            </code>
+            <button type="button" onClick={() => { set('fresh_topic', ''); setSaved(null) }}
+              className="text-sm text-rose-300 hover:underline">Disable first-hour alerts</button>
+          </>
+        ) : (
+          <button type="button" onClick={() => {
+            const bytes = crypto.getRandomValues(new Uint8Array(16))
+            set('fresh_topic', Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join(''))
+            setSaved(null)
+          }} className="rounded-md bg-sky-400/10 px-3 py-2 text-sm text-sky-300 ring-1 ring-sky-400/25 hover:bg-sky-400/20">
+            Generate a topic
+          </button>
+        )}
+      </Section>
       <ResumeBlock s={s} reload={load} />
 
       <Section title="What you're looking for">

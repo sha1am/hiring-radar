@@ -299,15 +299,29 @@ impl Candidate {
     /// Human-friendly "3m ago" style string for the dashboard.
     pub fn age_str(&self) -> String {
         let base = self.posted_at.unwrap_or(self.detected_at);
+        if self.posted_at.is_some() && matches!(self.source.as_str(), "workday" | "linkedin_guest")
+        {
+            if let Some(date) = chrono::DateTime::from_timestamp(base, 0) {
+                return format!("Posted {}", date.format("%d %b"));
+            }
+        }
         let secs = (now() - base).max(0);
-        if secs < 90 {
-            "just now".into()
+        let age = if secs < 90 {
+            "just now".to_string()
         } else if secs < 3600 {
             format!("{}m ago", secs / 60)
         } else if secs < 86400 {
             format!("{}h ago", secs / 3600)
         } else {
             format!("{}d ago", secs / 86400)
-        }
+        };
+        let verb = if self.posted_at.is_none() {
+            "Seen"
+        } else if self.source == "lever" {
+            "Created"
+        } else {
+            "Posted"
+        };
+        format!("{verb} {age}")
     }
 }

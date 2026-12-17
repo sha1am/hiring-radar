@@ -35,8 +35,8 @@ function Nav({
   level: string
 }) {
   const TABS: [View, string][] = [
-    ['queue', 'Queue'],
     ['radar', 'Radar'],
+    ['queue', 'Queue'],
     ['outbox', 'Outbox'],
     ['status', 'Status'],
     ['settings', 'Settings'],
@@ -142,17 +142,32 @@ function QueueView({ queue, reload }: { queue: CardT[]; reload: () => void }) {
 
 function RadarView({
   radar,
+  status,
   filters,
   setFilters,
   onChanged,
 }: {
   radar: RadarPage
+  status: Status
   filters: ReturnType<typeof useFilters>[0]
   setFilters: ReturnType<typeof useFilters>[1]
   onChanged: () => void
 }) {
+  const boards = status.sources.filter((s) => s.enabled && ['greenhouse', 'lever'].includes(s.name))
+  const last = Math.max(0, ...boards.map((s) => s.fetched ? (s.last_run ?? 0) : 0))
+  const scanning = boards.some((s) => s.running)
+  const time = last ? new Date(last * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null
   return (
     <section className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <h1 className="text-lg font-semibold tracking-tight text-slate-100">Job radar</h1>
+        {boards.length > 0 && (
+          <a href="#/status" className="flex items-center gap-2 text-xs text-slate-400 hover:text-sky-300">
+            <span className={`h-1.5 w-1.5 rounded-full ${scanning ? 'animate-pulse bg-sky-400' : last ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            {scanning ? 'Checking job boards…' : time ? `Last board scan at ${time}` : 'Waiting for a board scan'}
+          </a>
+        )}
+      </div>
       <FilterBar
         filters={filters}
         setFilters={setFilters}
@@ -173,9 +188,18 @@ function RadarView({
         }}
       />
 
+      {filters.hours === 1 && (
+        <p className="text-xs leading-5 text-slate-400">
+          Only jobs with a source timestamp in the last hour. Date-only and undated jobs appear in wider windows.
+        </p>
+      )}
       {radar.items.length === 0 ? (
-        <Empty title={`Nothing here in the last ${filters.hours}h.`}>
-          Widen the window or clear the filters.
+        <Empty title={`No matches in the last ${filters.hours}h.`}>
+          {filters.hours < 24 ? (
+            <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: 24 })}>
+              See the last 24 hours
+            </button>
+          ) : 'Widen the window or clear the filters.'}
           {/* The region filter sits downstream of scoring, and scoring is where
               a location outside your profile quietly loses ten points and falls
               under the floor. Somewhere you never listed looks like somewhere
@@ -351,6 +375,18 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filters])
 
+  // Keep the sliding window current between crawls and when a phone resumes.
+  useEffect(() => {
+    if (view !== 'radar') return
+    const refresh = () => { if (!document.hidden) void loadRadar() }
+    const timer = window.setInterval(refresh, 60000)
+    document.addEventListener('visibilitychange', refresh)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refresh)
+    }
+  }, [view, loadRadar])
+
   useEvents(() => {
     if (view === 'settings') return // don't yank a form out from under an edit
     loadAll()
@@ -387,6 +423,7 @@ export default function App() {
     ) : (
       <RadarView
         radar={data.radar}
+        status={data.status}
         filters={filters}
         setFilters={setFilters}
         onChanged={reload}

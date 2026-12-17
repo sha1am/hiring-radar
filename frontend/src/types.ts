@@ -178,6 +178,7 @@ export interface CompanyList {
 
 /** The settings row, plus the read-only extras the server sends alongside. */
 export interface Settings {
+  fresh_topic: string
   titles: string[]
   keywords: string[]
   locations: string[]

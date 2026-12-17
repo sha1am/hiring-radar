@@ -10,6 +10,9 @@ use tokio::sync::{broadcast, RwLock};
 #[derive(Clone)]
 pub struct AppState {
     pub pool: SqlitePool,
+    /// The periodic tick and the source tasks share one rolling delivery budget.
+    pub release_lock: Arc<tokio::sync::Mutex<()>>,
+    pub backup: Option<Arc<crate::storage::Backup>>,
     pub cfg: Arc<Config>,
     pub http: reqwest::Client,
     pub drafter: Arc<dyn Drafter>,

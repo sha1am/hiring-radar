@@ -44,7 +44,7 @@ export type View = (typeof VIEWS)[number]
 export function useView(): [View, (v: View) => void] {
   const read = (): View => {
     const h = window.location.hash.replace(/^#\/?/, '').split('?')[0]
-    return (VIEWS as readonly string[]).includes(h) ? (h as View) : 'queue'
+    return (VIEWS as readonly string[]).includes(h) ? (h as View) : 'radar'
   }
   const [view, setView] = useState<View>(read)
 

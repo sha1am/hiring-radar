@@ -134,6 +134,7 @@ impl Client {
         let resp = self
             .http
             .post(&url)
+            .timeout(std::time::Duration::from_secs(15))
             .header("content-type", "application/json")
             .header("accept", "application/json")
             // Without this some tenants return a localised body, or a 415.
@@ -198,6 +199,7 @@ impl Client {
         let resp = self
             .http
             .get(&url)
+            .timeout(std::time::Duration::from_secs(10))
             .header("accept", "application/json")
             .header("accept-language", "en-US")
             .header("user-agent", BROWSER_UA)

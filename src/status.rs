@@ -17,6 +17,8 @@ pub struct SourceStatus {
     pub enabled: bool,
     /// Unix seconds of the last completed crawl.
     pub last_run: Option<i64>,
+    /// A completed scan with actual board data, retained during the next fetch.
+    pub last_success: Option<i64>,
     /// When the next one is due, so the UI can count down rather than say
     /// "soon" to someone watching an empty screen.
     pub next_run: Option<i64>,
@@ -94,6 +96,9 @@ impl SourceStatus {
     pub fn end_cycle(&mut self, next_in_secs: u64) {
         self.running = false;
         self.last_run = Some(now());
+        if self.fetched > 0 {
+            self.last_success = self.last_run;
+        }
         self.next_run = Some(now() + next_in_secs as i64);
     }
 }

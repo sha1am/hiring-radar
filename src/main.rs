@@ -138,6 +138,8 @@ async fn main() -> anyhow::Result<()> {
     // before they move into the lock.
     let live_for_profile = live.clone();
     let state = AppState {
+        release_lock: Arc::new(tokio::sync::Mutex::new(())),
+        backup: backup.clone(),
         pool: pool.clone(),
         cfg: cfg.clone(),
         http: http.clone(),

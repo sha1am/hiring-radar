@@ -15,7 +15,8 @@ const SORTS: [SortKey, string, string][] = [
 ]
 
 const WINDOWS: [number, string, string][] = [
-  [6, '6h', 'Posted in the last 6 hours'],
+  [1, '1h', 'Only listings with a source timestamp from the last hour'],
+  [6, '6h', 'Last 6 hours'],
   [24, '24h', 'Posted in the last day'],
   [72, '3d', 'Posted in the last 3 days'],
   [168, '7d', 'Posted in the last week'],

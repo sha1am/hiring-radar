@@ -37,6 +37,16 @@ fn ui_dir() -> PathBuf {
 pub fn router(state: AppState, auth: crate::auth::Auth, backup: Option<Arc<Backup>>) -> Router {
     let pool = state.pool.clone();
     let status = state.status.clone();
+    let fast_interval = state
+        .cfg
+        .crawl
+        .fast_board_secs
+        .unwrap_or(state.cfg.crawl.broad_search_secs)
+        .max(90);
+    let max_age = (fast_interval
+        .saturating_add(state.cfg.crawl.jitter_secs)
+        .saturating_mul(3))
+    .min(i64::MAX as u64) as i64;
     let checkpoint = backup.clone();
     let mut private = dashboard(state);
     if let Some(store) = backup {
@@ -51,12 +61,17 @@ pub fn router(state: AppState, auth: crate::auth::Auth, backup: Option<Arc<Backu
         .route(
             "/readyz",
             get(move || async move {
-                let fetched = status
-                    .read()
-                    .await
-                    .sources
-                    .values()
-                    .any(|s| s.total_fetched > 0);
+                let current = status.read().await;
+                let sources = &current.sources;
+                // A lone guest card must not mask a stalled primary board.
+                let fetched = match sources.get("greenhouse").filter(|s| s.enabled) {
+                    Some(primary) => primary
+                        .last_success
+                        .is_some_and(|when| crate::model::now() - when <= max_age),
+                    None => sources
+                        .values()
+                        .any(|s| s.enabled && s.last_success.is_some()),
+                };
                 if fetched && checkpoint.as_ref().is_none_or(|backup| backup.synced()) {
                     StatusCode::NO_CONTENT
                 } else {

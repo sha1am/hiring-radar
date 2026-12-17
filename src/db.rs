@@ -521,14 +521,40 @@ impl Sort {
     /// felt like, and shuffle between refreshes under someone's cursor.
     fn clause(&self) -> &'static str {
         match self {
-            Sort::Newest => "COALESCE(posted_at, detected_at) DESC, id DESC",
+            Sort::Newest => {
+                "posted_at / 86400 DESC,
+                source IN ('workday','linkedin_guest') ASC, posted_at DESC,
+                detected_at DESC, id DESC"
+            }
             Sort::Oldest => "COALESCE(posted_at, detected_at) ASC, id ASC",
             Sort::Score => "score DESC, COALESCE(posted_at, detected_at) DESC, id DESC",
         }
     }
 }
 
-impl RadarFilter {}
+/// The shortest window is for jobs with an actual time. A new observation
+/// or a date supplied without a time is insufficient evidence of freshness.
+/// All list, facet and alert queries share this predicate and bind a cutoff.
+fn radar_window(seconds: i64) -> &'static str {
+    if seconds <= 3600 {
+        "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','linkedin_voyager')"
+    } else {
+        "COALESCE(posted_at, detected_at) > ? AND (posted_at IS NULL OR posted_at <= unixepoch())"
+    }
+}
+
+/// Opt-in phone delivery can skip settling but never includes first-run history.
+pub async fn fresh_matches(pool: &SqlitePool, floor: f64) -> anyhow::Result<Vec<Candidate>> {
+    Ok(sqlx::query_as::<_, Candidate>(&format!(
+        "SELECT * FROM candidates WHERE {} AND status='scored' AND expires_at>unixepoch()
+         AND (instant=1 OR score>=?) ORDER BY posted_at DESC, score DESC, id DESC",
+        radar_window(3600)
+    ))
+    .bind(now() - 3600)
+    .bind(floor)
+    .fetch_all(pool)
+    .await?)
+}
 
 /// The window, narrowed by whatever the dashboard controls are set to.
 pub async fn recent_filtered(
@@ -538,6 +564,7 @@ pub async fn recent_filtered(
     limit: i64,
 ) -> anyhow::Result<Vec<Candidate>> {
     let cutoff = now() - window_secs;
+    let window = radar_window(window_secs);
     let like = format!("%{}%", f.q.to_lowercase());
 
     // The tag clause is the one part that cannot be a fixed string: it is an OR
@@ -591,7 +618,7 @@ pub async fn recent_filtered(
     // nothing. They stay reachable by asking for them in the status filter.
     let sql = format!(
         "SELECT * FROM candidates
-         WHERE COALESCE(posted_at, detected_at) > ?
+         WHERE {window}
            AND (? = '' OR source = ?)
            AND (? = '' OR status = ?)
            AND (status != 'dismissed' OR ? = 'dismissed')
@@ -655,10 +682,11 @@ pub async fn recent_filtered(
 /// something that can return a result.
 pub async fn tag_facets(pool: &SqlitePool, window_secs: i64) -> anyhow::Result<Vec<(String, i64)>> {
     let cutoff = now() - window_secs;
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let window = radar_window(window_secs);
+    let rows: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT tags FROM candidates
-         WHERE COALESCE(posted_at, detected_at) > ? AND tags IS NOT NULL AND tags != ''",
-    )
+         WHERE {window} AND tags IS NOT NULL AND tags != ''"
+    ))
     .bind(cutoff)
     .fetch_all(pool)
     .await?;
@@ -683,17 +711,18 @@ pub async fn radar_facets(
     window_secs: i64,
 ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let cutoff = now() - window_secs;
-    let sources: Vec<(String,)> = sqlx::query_as(
+    let window = radar_window(window_secs);
+    let sources: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT DISTINCT source FROM candidates
-         WHERE COALESCE(posted_at, detected_at) > ? ORDER BY source",
-    )
+         WHERE {window} ORDER BY source"
+    ))
     .bind(cutoff)
     .fetch_all(pool)
     .await?;
-    let statuses: Vec<(String,)> = sqlx::query_as(
+    let statuses: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT DISTINCT status FROM candidates
-         WHERE COALESCE(posted_at, detected_at) > ? ORDER BY status",
-    )
+         WHERE {window} ORDER BY status"
+    ))
     .bind(cutoff)
     .fetch_all(pool)
     .await?;
@@ -705,9 +734,10 @@ pub async fn radar_facets(
 
 /// How many rows the radar is holding, for the dashboard counter.
 pub async fn recent_count(pool: &SqlitePool, window_secs: i64) -> anyhow::Result<i64> {
-    let (n,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM candidates WHERE COALESCE(posted_at, detected_at) > ?",
-    )
+    let (n,): (i64,) = sqlx::query_as(&format!(
+        "SELECT COUNT(*) FROM candidates WHERE {}",
+        radar_window(window_secs)
+    ))
     .bind(now() - window_secs)
     .fetch_one(pool)
     .await?;
@@ -1128,9 +1158,10 @@ pub async fn fact_facets(
         anyhow::bail!("not a facetable column: {column}");
     }
     let cutoff = now() - window_secs;
+    let window = radar_window(window_secs);
     let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
         "SELECT {column}, COUNT(*) FROM candidates
-         WHERE COALESCE(posted_at, detected_at) > ? AND {column} IS NOT NULL AND {column} != ''
+         WHERE {window} AND {column} IS NOT NULL AND {column} != ''
          GROUP BY {column} ORDER BY COUNT(*) DESC"
     ))
     .bind(cutoff)
@@ -1184,12 +1215,13 @@ pub async fn common_gaps(
     limit: usize,
 ) -> anyhow::Result<Vec<(String, i64)>> {
     let cutoff = now() - window_secs;
-    let rows: Vec<(String,)> = sqlx::query_as(
+    let window = radar_window(window_secs);
+    let rows: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT missing FROM candidates
-         WHERE COALESCE(posted_at, detected_at) > ?
+         WHERE {window}
            AND COALESCE(missing, '') != ''
-           AND status NOT IN ('dismissed', 'applied', 'sent', 'expired')",
-    )
+           AND status NOT IN ('dismissed', 'applied', 'sent', 'expired')"
+    ))
     .bind(cutoff)
     .fetch_all(pool)
     .await?;
@@ -1325,6 +1357,55 @@ mod tests {
             ..Default::default()
         };
         insert_candidate(pool, &n, status).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn fresh_window_requires_a_real_publication_time_and_alerts_exclude_history() {
+        let (_serial, pool) = fixture().await;
+        for (urn, source, age, status) in [
+            ("no-date", "greenhouse", None, "scored"),
+            ("date-only", "workday", Some(10), "scored"),
+            ("yesterday", "greenhouse", Some(9000), "scored"),
+            ("future", "lever", Some(-600), "scored"),
+            ("new", "greenhouse", Some(900), "scored"),
+            ("history", "lever", Some(300), "backfilled"),
+        ] {
+            insert_at(pool, urn, "India", status).await;
+            sqlx::query("UPDATE candidates SET source=?,posted_at=?,settle_until=? WHERE urn=?")
+                .bind(source)
+                .bind(age.map(|a| now() - a))
+                .bind(now() + 600)
+                .bind(urn)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let rows = recent_filtered(pool, 3600, &RadarFilter::default(), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.urn.as_str()).collect::<Vec<_>>(),
+            ["history", "new"]
+        );
+        assert_eq!(recent_count(pool, 3600).await.unwrap(), 2);
+        assert_eq!(
+            radar_facets(pool, 3600).await.unwrap().0,
+            ["greenhouse", "lever"]
+        );
+        assert!(tag_facets(pool, 3600).await.unwrap().is_empty());
+        assert!(common_gaps(pool, 3600, 10).await.unwrap().is_empty());
+        assert!(fact_facets(pool, "role", 3600).await.unwrap().is_empty());
+        let fresh = fresh_matches(pool, 55.).await.unwrap();
+        assert_eq!(fresh.len(), 1);
+        assert_eq!(fresh[0].urn, "new");
+        assert!(fresh_matches(pool, 95.).await.unwrap().is_empty());
+        assert!(eligible(pool).await.unwrap().is_empty());
+        let wider = recent_filtered(pool, 86400, &RadarFilter::default(), 10)
+            .await
+            .unwrap();
+        assert_eq!(wider.len(), 5);
+        assert_eq!(wider.last().unwrap().urn, "no-date");
+        assert!(wider.last().unwrap().age_str().starts_with("Seen "));
     }
 
     fn india_only() -> crate::settings::Settings {

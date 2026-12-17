@@ -85,6 +85,9 @@ pub struct Settings {
     /// second gets you a quiet board and no idea what you missed.
     #[serde(default = "def_instant_stack")]
     pub instant_stack: Vec<String>,
+    /// Generated on explicit opt-in. An empty topic keeps dashboard alerts off.
+    #[serde(default)]
+    pub fresh_topic: String,
     #[serde(default)]
     pub dealbreakers: Vec<String>,
     #[serde(default)]
@@ -317,6 +320,7 @@ impl Settings {
             stack_policy: def_stack_policy(),
             settings_version: CURRENT_VERSION,
             instant_stack: def_instant_stack(),
+            fresh_topic: String::new(),
             dealbreakers: c.profile.dealbreakers.clone(),
             min_salary: c.profile.min_salary,
 
@@ -424,8 +428,13 @@ impl Settings {
 
         self.per_hour_cap = self.per_hour_cap.clamp(1, 100);
         self.per_poster_cap = self.per_poster_cap.clamp(1, self.per_hour_cap);
-        self.score_floor = self.score_floor.clamp(0.0, 99.0);
-        self.strong_min = self.strong_min.clamp(self.score_floor + 1.0, 100.0);
+        // Exactly 128 random bits in hex. No arbitrary URL paths or query strings.
+        if self.fresh_topic.len() != 32 || !self.fresh_topic.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            self.fresh_topic.clear();
+        }
+        self.score_floor = self.score_floor.clamp(0.0, 98.0);
+        self.strong_min = self.strong_min.clamp(self.score_floor + 1.0, 99.0);
         self.exceptional_min = self.exceptional_min.clamp(self.strong_min + 1.0, 100.0);
         self.settle_strong_secs = self.settle_strong_secs.clamp(0, 24 * 3600);
         self.candidate_ttl_secs = self.candidate_ttl_secs.clamp(3600, 30 * 86400);
@@ -485,7 +494,11 @@ impl Settings {
         // A resume bigger than this is not a resume.
         const MAX_RESUME: usize = 200_000;
         if self.resume.len() > MAX_RESUME {
-            self.resume.truncate(MAX_RESUME);
+            let mut end = MAX_RESUME;
+            while !self.resume.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.resume.truncate(end);
         }
     }
 
@@ -541,6 +554,19 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fresh_alerts_require_explicit_opt_in_and_a_safe_topic() {
+        let mut settings: super::Settings = serde_json::from_str("{}").unwrap();
+        assert!(settings.fresh_topic.is_empty());
+        settings.fresh_topic = "shared/../../".into();
+        settings.strong_min = 100.;
+        settings.sanitize();
+        assert!(settings.fresh_topic.is_empty());
+        settings.fresh_topic = "af".repeat(16);
+        settings.sanitize();
+        assert_eq!(settings.fresh_topic.len(), 32);
+    }
+
     use super::*;
 
     #[test]

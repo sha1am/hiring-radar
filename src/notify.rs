@@ -51,17 +51,25 @@ pub async fn push_ntfy(http: &reqwest::Client, cfg: &Config, c: &Candidate) -> a
         c.age_str(),
         c.location.clone().unwrap_or_default()
     );
-    // Two action buttons: open the post, open the dashboard.
-    let actions = ascii(&format!(
-        "view, Open post, {}; view, Dashboard, {}",
-        c.url, dash
-    ));
+    // Avoid interpreting punctuation from a job URL as additional ntfy actions.
+    let target = c
+        .apply_target
+        .as_deref()
+        .filter(|_| c.apply_kind == "external")
+        .unwrap_or(&c.url);
+    let click = reqwest::Url::parse(target)
+        .ok()
+        .filter(|url| url.scheme() == "https")
+        .map(|url| url.to_string())
+        .unwrap_or_else(|| dash.clone());
+    let actions = ascii(&format!("view, Dashboard, {dash}"));
 
     http.post(&url)
+        .timeout(std::time::Duration::from_secs(12))
         .header("Title", title)
         .header("Priority", tier_of(c).ntfy_priority())
         .header("Tags", "briefcase")
-        .header("Click", dash)
+        .header("Click", click)
         .header("Actions", actions)
         .body(msg)
         .send()

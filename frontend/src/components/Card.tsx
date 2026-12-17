@@ -89,47 +89,48 @@ function InstantDot({ what }: { what: string }) {
 /// The tier is a 2px accent bar rather than a coloured pill: rank is a property
 /// of the whole row, and a pill competes with the score for the same job.
 export function RadarRow({ card }: { card: CardT }) {
+  const target = card.apply_target || card.url
+  const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
+  const timed = card.posted_at !== null && ['greenhouse', 'lever', 'linkedin_voyager'].includes(card.source)
+  const elapsed = Date.now() / 1000 - (card.posted_at ?? 0)
+  const fresh = timed && elapsed >= 0 && elapsed < 3600
+  const timestamp = new Date((card.posted_at ?? card.detected_at) * 1000)
   return (
-    <li>
-      <a
-        href={card.url}
-        target="_blank"
-        rel="noreferrer noopener"
-        className="group flex items-stretch gap-3 rounded-md px-3 py-2.5 transition-colors hover:bg-slate-900/70"
-      >
-        <span
-          aria-hidden
-          className={`w-0.5 shrink-0 rounded-full ${TIER_ACCENT[rankOf(card)] ?? TIER_ACCENT.marginal}`}
+    <li className="group flex items-center gap-2 rounded-md px-3 py-3 hover:bg-slate-900/70 sm:gap-4">
+      <span aria-hidden className={`w-0.5 shrink-0 self-stretch rounded-full ${fresh ? 'bg-emerald-400' : TIER_ACCENT[rankOf(card)] ?? TIER_ACCENT.marginal}`} />
+      <a href={card.url} target="_blank" rel="noreferrer noopener" className="min-w-0 flex-1">
+        <span className="block text-sm font-medium text-slate-200 group-hover:text-white">
+          {card.title}
+        </span>
+        <span className="mt-0.5 block text-xs leading-5 text-slate-400">
+          {[card.company, card.location, card.source_label].filter(Boolean).join(' · ')}
+        </span>
+        <Dotted
+          className="mt-0.5 hidden sm:block"
+          parts={[facts(card), stack(card), ACTIONED.includes(card.status) ? card.status : null]}
         />
-
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm text-slate-200 group-hover:text-slate-50">
-            {card.title}
-          </span>
-          <Dotted
-            className="mt-0.5 block"
-            parts={[
-              card.company,
-              card.location,
-              facts(card),
-              stack(card),
-              // Only statuses that mean something happened. "backfilled" and
-              // "scored" are what every untouched row says, so printing them
-              // put the same word on the end of a hundred lines.
-              ACTIONED.includes(card.status) ? card.status : null,
-            ]}
-          />
-        </span>
-
-        <span className="flex shrink-0 flex-col items-end justify-center gap-1 pl-2">
-          <span className="flex items-center gap-1.5">
-            {card.instant && <InstantDot what={stack(card, 2) ?? 'watched'} />}
-            {card.verdict && <VerdictBadge verdict={card.verdict} title={card.reason ?? undefined} />}
-            <Score value={card.score} tier={rankOf(card)} title={card.reason ?? `${card.tier} match`} />
-          </span>
-          <span className="whitespace-nowrap text-[11px] text-slate-600">{card.age}</span>
-        </span>
+        <time
+          dateTime={timestamp.toISOString()}
+          title={timed ? timestamp.toLocaleString() : card.age}
+          className={`mt-1 block text-xs ${fresh ? 'font-medium text-emerald-300' : 'text-slate-400'}`}
+        >
+          {card.age}
+        </time>
       </a>
+      <div className="flex shrink-0 flex-col items-end gap-2">
+        <div className="flex items-center gap-1.5">
+          {card.instant && <InstantDot what={stack(card, 2) ?? 'watched'} />}
+          {card.verdict && <VerdictBadge verdict={card.verdict} title={card.reason ?? undefined} />}
+          <Score value={card.score} tier={rankOf(card)} title={card.reason ?? `${card.tier} match`} />
+        </div>
+        {canApply && (
+          <a href={target} target="_blank" rel="noreferrer noopener"
+            aria-label={`Apply for ${card.title} at ${card.company}`}
+            className="rounded-md bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-300 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-400/20">
+            Apply ↗
+          </a>
+        )}
+      </div>
     </li>
   )
 }

@@ -37,11 +37,18 @@ impl JobSource for LinkedInGuest {
             return Ok(out);
         }
 
-        for q in &s.linkedin_queries {
+        for (index, q) in s.linkedin_queries.iter().enumerate() {
+            if index > 0 {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+            }
             match self.client.search(&q.keywords, &q.location).await {
                 Err(why) => {
                     tracing::warn!(kw = q.keywords, why, "linkedin guest search failed");
                     out.fail(format!("{}: {why}", q.keywords));
+                    if why.starts_with("HTTP 429") {
+                        // Respect rate limiting instead of immediately sending the next search.
+                        break;
+                    }
                 }
                 Ok(html) => {
                     let cards = parse::cards(&html);

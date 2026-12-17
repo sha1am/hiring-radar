@@ -1,6 +1,5 @@
 use crate::state::AppState;
 use crate::{db, notify};
-use std::collections::HashMap;
 
 /// How many times a candidate may be claimed and not delivered before it is
 /// parked as undeliverable.
@@ -20,6 +19,9 @@ const MAX_SEND_ATTEMPTS: i64 = 3;
 /// It is idempotent and safe to call concurrently — DB `mark_fired` enforces
 /// exactly-once via a UNIQUE constraint, so a race just no-ops the loser.
 pub async fn run(state: &AppState) -> anyhow::Result<()> {
+    let Ok(_guard) = state.release_lock.try_lock() else {
+        return Ok(());
+    };
     let live = state.settings().await;
     let rel = live.as_ref();
 
@@ -31,7 +33,12 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
 
     // Dashboard-only installations have no outbound channel. Do not claim
     // alert slots or mark matches undeliverable for an unconfigured transport.
-    if state.cfg.ntfy.topic.trim().is_empty() && state.cfg.email.smtp_password.is_none() {
+    let fresh = !rel.fresh_topic.is_empty();
+    let mut cfg = (*state.cfg).clone();
+    if fresh {
+        cfg.ntfy.topic.clone_from(&rel.fresh_topic);
+    }
+    if cfg.ntfy.topic.trim().is_empty() && cfg.email.smtp_password.is_none() {
         return Ok(());
     }
 
@@ -45,15 +52,13 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
     // 4. Walk the eligible pool best-first; fire until the budget or the pool runs out.
     //    Ranking is recomputed here, not read from the stored column — see
     //    Candidate::live_priority for why.
-    let mut pool = db::eligible(&state.pool).await?;
-    pool.sort_by(|a, b| {
-        b.live_priority()
-            .partial_cmp(&a.live_priority())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    // Per-company tally for THIS pass, so per_poster_cap > 1 is actually
-    // reachable. A HashSet here capped every company at one regardless of config.
-    let mut chosen_companies: HashMap<String, i64> = HashMap::new();
+    let pool = if fresh {
+        db::fresh_matches(&state.pool, rel.score_floor).await?
+    } else {
+        let mut pool = db::eligible(&state.pool).await?;
+        pool.sort_by(|a, b| b.live_priority().total_cmp(&a.live_priority()));
+        pool
+    };
     let mut fired_any = false;
 
     for cand in pool {
@@ -68,20 +73,18 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
         // Adaptive gate (exceptional always passes). Recomputed each time round
         // because `remaining` is what it reads: a pass that sends three in a row
         // raises its own bar as it goes.
-        if !is_exceptional && cand.score < adaptive_bar(rel, remaining) {
+        if !fresh && !is_exceptional && cand.score < adaptive_bar(rel, remaining) {
             continue;
         }
 
-        // Per-poster cap: the trailing hour AND this pass count against it.
-        let poster_prev = db::poster_used(&state.pool, &cand.company).await?;
-        let poster_pass = chosen_companies.get(&cand.company).copied().unwrap_or(0);
-        if poster_prev + poster_pass >= rel.per_poster_cap {
+        // Previous successful sends in this pass are already recorded in SQLite.
+        if db::poster_used(&state.pool, &cand.company).await? >= rel.per_poster_cap {
             continue;
         }
 
         // Ensure a draft exists (strong+ were drafted at detection; this is a safety net).
         let mut cand = cand;
-        if cand.draft_body.is_none() {
+        if cand.draft_body.is_none() && (!fresh || cfg.email.smtp_password.is_some()) {
             let post = cand.as_post();
             let (subject, body) = state
                 .drafter
@@ -104,13 +107,18 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
 
         // Dispatch: push is the ping, email is the record.
         let mut delivered: Vec<&str> = Vec::new();
-        match notify::push_ntfy(&state.http, &state.cfg, &cand).await {
-            Ok(()) => delivered.push("ntfy"),
-            Err(e) => tracing::warn!(id = cand.id, %e, "ntfy failed"),
+        if !cfg.ntfy.topic.trim().is_empty() {
+            match notify::push_ntfy(&state.http, &cfg, &cand).await {
+                Ok(()) => delivered.push("ntfy"),
+                // The underlying HTTP error can contain the private topic URL.
+                Err(_) => tracing::warn!(id = cand.id, "ntfy delivery failed"),
+            }
         }
-        match notify::email_self(&state.cfg, &cand).await {
-            Ok(()) => delivered.push("email"),
-            Err(e) => tracing::warn!(id = cand.id, %e, "self-email failed"),
+        if cfg.email.smtp_password.is_some() {
+            match notify::email_self(&cfg, &cand).await {
+                Ok(()) => delivered.push("email"),
+                Err(e) => tracing::warn!(id = cand.id, %e, "self-email failed"),
+            }
         }
 
         // Nothing delivered is not a notification. Hand the slot back, or the
@@ -143,13 +151,16 @@ pub async fn run(state: &AppState) -> anyhow::Result<()> {
             company = %cand.company, "FIRED: {}", cand.title
         );
 
-        *chosen_companies.entry(cand.company.clone()).or_insert(0) += 1;
         remaining -= 1;
         fired_any = true;
     }
 
     if fired_any {
         state.notify_ui();
+        // Keep successful claims across a free instance going to sleep.
+        if let Some(backup) = &state.backup {
+            backup.save(&state.pool).await?;
+        }
     }
     Ok(())
 }
