@@ -76,7 +76,7 @@ private. Read `/api/storage/public-key` while signed in and pass that public
 value to `cargo run --locked --example seal-storage -- PUBLIC_KEY`. Supply
 the private Site service token through secure standard input. Set the encrypted
 output as `RADAR_STORAGE_SEALED` and the Site HTTPS URL ending in `/snapshot`
-as `RADAR_STORAGE_URL` in Render. Keep both outside the source tree.
+as `RADAR_STORAGE_URL` in Render. Only sealed ciphertext and the endpoint may appear in the Blueprint. Never commit the token or the seed.
 A new seed requires resealing. Verify a normal start and a subsequent restart
 before relying on a new pairing.
 

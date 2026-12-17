@@ -16,3 +16,8 @@ services:
         sync: false
       - key: RADAR_STORAGE_SEED
         generateValue: true
+      - key: RADAR_STORAGE_URL
+        value: https://hiring-radar-store-19mh.fair-wave-2715.chatgpt.site/snapshot
+      # Sealed box ciphertext. Only this service's generated seed can open it.
+      - key: RADAR_STORAGE_SEALED
+        value: "6ccbdd794e7a7a0c06e989a127fb7337c505450911a0fe73dca6d8724f58556ddf58bfe72ccfcbde07cac677526b2e5f70077d802ac2d08a520d5567aadc832017373a8020474531cd8895b1f6e8b59c479f6186787e313b6c729d"
