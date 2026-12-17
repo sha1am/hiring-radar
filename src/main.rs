@@ -207,12 +207,22 @@ async fn main() -> anyhow::Result<()> {
     // the dashboard therefore takes effect on its next tick, with no restart.
     let sources: Vec<(Box<dyn JobSource>, u64)> = vec![
         (
-            Box::new(Greenhouse::new(http.clone())),
-            cfg.crawl.broad_search_secs,
+            Box::new(Greenhouse::new(
+                http.clone(),
+                pool.clone(),
+                cfg.server.prune_after_days,
+            )),
+            cfg.crawl
+                .fast_board_secs
+                .unwrap_or(cfg.crawl.broad_search_secs)
+                .max(90),
         ),
         (
             Box::new(Lever::new(http.clone())),
-            cfg.crawl.broad_search_secs,
+            cfg.crawl
+                .fast_board_secs
+                .unwrap_or(cfg.crawl.broad_search_secs)
+                .max(90),
         ),
         (
             Box::new(LinkedInGuest::new(http.clone())),
@@ -230,7 +240,7 @@ async fn main() -> anyhow::Result<()> {
         // this rides the slow tick. Polling it as often as the feed would mean
         // hundreds of requests an hour to learn nothing new.
         (
-            Box::new(Workday::new(http.clone())),
+            Box::new(Workday::new(http.clone(), pool.clone())),
             cfg.crawl.broad_search_secs,
         ),
     ];
@@ -353,19 +363,21 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
             .await;
 
         match source.fetch(&live).await {
-            Ok(fetched) if fetched.posts.is_empty() => {
+            Ok(fetched) if fetched.posts.is_empty() && fetched.scanned == 0 => {
                 let notes = fetched.notes.clone();
                 tracing::debug!(source = %name, "nothing returned (source disabled or empty)");
                 state.with_status(&name, |s| s.notes = notes).await;
             }
             Ok(fetched) => {
                 let notes = fetched.notes.clone();
-                let posts = fetched.posts;
+                let mut posts = fetched.posts;
+                let scanned = fetched.scanned.max(posts.len());
+                posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
                 state
                     .with_status(&name, |s| {
                         s.notes = notes;
-                        s.fetched = posts.len();
-                        s.total_fetched += posts.len() as u64;
+                        s.fetched = scanned;
+                        s.total_fetched += scanned as u64;
                     })
                     .await;
                 // First non-empty cycle for this source is a backfill: record, don't notify.
@@ -383,7 +395,13 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
                     // On the first crawl we still ingest — the radar needs history
                     // to show — but as 'backfilled', which can never fire.
                     match pipeline::ingest(&state, post, bootstrapping).await {
-                        Err(e) => tracing::warn!(source = %name, %e, "ingest failed"),
+                        Err(e) => {
+                            // Retry the next crawl instead of losing this job for good.
+                            if let Err(cleanup)=sqlx::query("DELETE FROM seen WHERE urn=? AND NOT EXISTS(SELECT 1 FROM candidates WHERE urn=?)").bind(&urn).bind(&urn).execute(&state.pool).await {
+                                tracing::warn!(%cleanup, "could not clear failed ingest");
+                            }
+                            tracing::warn!(source = %name, %e, "ingest failed");
+                        }
                         Ok(outcome) => {
                             state.with_status(&name, |s| s.note_outcome(&outcome)).await;
                             if bootstrapping {

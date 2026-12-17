@@ -46,6 +46,8 @@ pub struct Note {
 
 #[derive(Debug, Default)]
 pub struct Fetched {
+    /// Total examined, including known IDs skipped before fetching descriptions.
+    pub scanned: usize,
     pub posts: Vec<RawPost>,
     pub notes: Vec<Note>,
 }

@@ -34,3 +34,16 @@ gitlab
 # job-boards.greenhouse.io link — the slug after the last / is the token. Check
 # it with:
 #   curl -s https://boards-api.greenhouse.io/v1/boards/<token>/jobs | head -c 200
+
+# Engineering employers with active India listings checked on 2026-12-17.
+databricks
+okta
+mongodb
+zscaler
+rubrik
+twilio
+coinbase
+airbnb
+elastic
+datadog
+alphasense

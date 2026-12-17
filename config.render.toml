@@ -9,6 +9,7 @@ seniority   = ["mid", "senior", "sde 2", "sde-2", "ii"]
 dealbreakers = ["unpaid", "commission only", "wordpress", "php", "sales executive"]
 
 [crawl]
+fast_board_secs = 180
 user_agent = "HiringRadar/1.0"
 target_search_secs  = 600
 broad_search_secs   = 1800

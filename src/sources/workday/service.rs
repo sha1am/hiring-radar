@@ -7,8 +7,9 @@ use crate::model::RawPost;
 use crate::settings::Settings;
 use crate::sources::common::companies;
 use crate::sources::{Fetched, JobSource};
+use futures::{stream, StreamExt};
+use sqlx::SqlitePool;
 use std::collections::HashSet;
-use std::sync::Mutex;
 
 /// Pages per tenant per crawl. 10 pages is 200 openings, which covers all but
 /// the largest employers; the cap exists so one company with four thousand
@@ -19,48 +20,19 @@ const MAX_PAGES: usize = 10;
 /// but it is somebody's careers site, not a load target.
 const PAGE_DELAY_MS: u64 = 250;
 
-/// Descriptions to fetch per tenant per crawl.
-///
-/// The listing has no description, and the description is most of what the
-/// resume scorer has to work with — a Workday job scored on its title alone
-/// competes badly against a Greenhouse job scored on two pages of detail. But
-/// each one is its own request, so they are rationed, and `detailed` below means
-/// the budget is spent on postings we have never described rather than
-/// re-fetching the same eight every cycle.
+/// Limit the request cost of filling in descriptions for new jobs.
 const DETAIL_BUDGET: usize = 8;
 
 pub struct Workday {
     client: Client,
-    /// Postings whose description we already fetched, this process. Bounded, and
-    /// lost on restart, which costs one extra pass — acceptable for not needing
-    /// database access inside a source.
-    detailed: Mutex<HashSet<String>>,
+    pool: SqlitePool,
 }
 
-/// Stop the memo growing without bound on a long-running instance.
-const MEMO_CAP: usize = 20_000;
-
 impl Workday {
-    pub fn new(http: reqwest::Client) -> Self {
+    pub fn new(http: reqwest::Client, pool: SqlitePool) -> Self {
         Self {
             client: Client::new(http),
-            detailed: Mutex::new(HashSet::new()),
-        }
-    }
-
-    fn already_detailed(&self, key: &str) -> bool {
-        self.detailed
-            .lock()
-            .map(|m| m.contains(key))
-            .unwrap_or(false)
-    }
-
-    fn remember_detailed(&self, key: String) {
-        if let Ok(mut m) = self.detailed.lock() {
-            if m.len() >= MEMO_CAP {
-                m.clear();
-            }
-            m.insert(key);
+            pool,
         }
     }
 }
@@ -95,30 +67,42 @@ impl JobSource for Workday {
         let now = crate::model::now();
         let cutoff = now - s.workday_lookback_days.max(1) * 86_400;
 
-        for entry in &entries {
-            let t = match target::parse(entry) {
-                Ok(t) => t,
-                Err(why) => {
-                    // A typo'd tenant is indistinguishable from a company with
-                    // no openings unless we say so here.
-                    out.fail(format!("{entry}: {why}"));
-                    continue;
+        let seen = crate::db::seen_keys(&self.pool, parse::SOURCE).await?;
+        // Parallelize across companies. Keep requests within a site sequential.
+        let tenants = entries.len();
+        let mut batches = stream::iter(entries)
+            .map(|entry| {
+                let seen = &seen;
+                async move {
+                    let mut batch = Fetched::default();
+                    match target::parse(&entry) {
+                        Ok(t) => self.crawl_target(&t, cutoff, now, seen, &mut batch).await,
+                        Err(why) => batch.fail(format!("{entry}: {why}")),
+                    }
+                    batch
                 }
-            };
-            self.crawl_target(&t, cutoff, now, &mut out).await;
+            })
+            .buffer_unordered(4);
+        while let Some(batch) = batches.next().await {
+            out.scanned += batch.scanned;
+            out.posts.extend(batch.posts);
+            out.notes.extend(batch.notes);
         }
 
-        tracing::info!(
-            found = out.posts.len(),
-            tenants = entries.len(),
-            "workday crawl"
-        );
+        tracing::info!(found = out.posts.len(), tenants, "workday crawl");
         Ok(out)
     }
 }
 
 impl Workday {
-    async fn crawl_target(&self, t: &Target, cutoff: i64, now: i64, out: &mut Fetched) {
+    async fn crawl_target(
+        &self,
+        t: &Target,
+        cutoff: i64,
+        now: i64,
+        seen: &HashSet<String>,
+        out: &mut Fetched,
+    ) {
         let company = parse::company_for(t);
         let mut fresh: Vec<RawPost> = Vec::new();
         let mut seen_total = 0usize;
@@ -133,12 +117,14 @@ impl Workday {
                 Err(why) => {
                     tracing::warn!(target = %t.label(), why, page, "workday page failed");
                     out.fail(format!("{}: {why}", t.label()));
+                    out.posts.extend(fresh);
                     return;
                 }
             };
 
             let short = batch.job_postings.len() < PAGE_SIZE;
             seen_total += batch.job_postings.len();
+            out.scanned += batch.job_postings.len();
 
             for p in batch.job_postings {
                 // Cheap pass first: the display string is free, the description
@@ -156,12 +142,15 @@ impl Workday {
                 let Some(path) = p.external_path.clone() else {
                     continue;
                 };
-                let key = format!("{}:{path}", t.tenant);
-                let detail = if budget > 0 && !self.already_detailed(&key) {
+                let req = p.bullet_fields.first().unwrap_or(&path);
+                let id = format!("{}:{req}", t.tenant);
+                if seen.contains(&RawPost::key(parse::SOURCE, &id)) {
+                    continue;
+                }
+                let detail = if budget > 0 {
                     match self.client.detail(t, &path).await {
                         Ok(d) => {
                             budget -= 1;
-                            self.remember_detailed(key);
                             Some(d)
                         }
                         Err(why) => {
@@ -191,7 +180,7 @@ impl Workday {
         }
 
         out.ok(format!(
-            "{}: {} in last {}d of {seen_total} listed ({pages} page{}{})",
+            "{}: {} unseen in last {}d of {seen_total} listed ({pages} page{}{})",
             t.label(),
             fresh.len(),
             (crate::model::now() - cutoff) / 86_400,

@@ -15,6 +15,7 @@ dealbreakers = ["unpaid", "commission only", "wordpress", "php", "sales executiv
 # min_salary = 2500000   # optional; scorer will penalise detected pay below this (LPA/number in post)
 
 [crawl]
+fast_board_secs = 180
 user_agent          = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0 Safari/537.36"
 target_search_secs  = 90     # tight poll for your exact target-role queries
 broad_search_secs   = 600    # relaxed poll for broad hiring hashtags

@@ -31,10 +31,8 @@ pub struct Job {
     /// field that actually means "posted".
     #[serde(default)]
     pub first_published: Option<String>,
-    /// Always present. Falls back here, accepting that an edited listing looks
-    /// newer than it is — still far better than treating every job as brand new.
     #[serde(default)]
-    pub updated_at: Option<String>,
+    pub company_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -57,14 +55,19 @@ impl Client {
     /// does the same thing with it — shows it on the dashboard next to the board
     /// it belongs to — and a wrong board token is not a condition any code can
     /// recover from, only a person can.
-    pub async fn jobs(&self, board: &str) -> Result<Vec<Job>, String> {
+    pub async fn jobs(&self, board: &str, include_content: bool) -> Result<Vec<Job>, String> {
         let url = format!(
-            "{}/{board}/jobs?content=true",
+            "{}/{board}/jobs?content={include_content}",
             self.base.trim_end_matches('/')
         );
         let resp = self
             .http
             .get(&url)
+            .timeout(std::time::Duration::from_secs(if include_content {
+                55
+            } else {
+                18
+            }))
             .send()
             .await
             .map_err(|e| format!("unreachable — {}", brief(&e)))?;
@@ -94,5 +97,19 @@ impl Client {
             }
         })?;
         Ok(data.jobs)
+    }
+
+    pub async fn detail(&self, board: &str, id: i64) -> Result<Job, String> {
+        let url = format!("{}/{board}/jobs/{id}", self.base.trim_end_matches('/'));
+        let res = self
+            .http
+            .get(url)
+            .timeout(std::time::Duration::from_secs(12))
+            .send()
+            .await
+            .map_err(|e| brief(&e))?
+            .error_for_status()
+            .map_err(|e| brief(&e))?;
+        res.json().await.map_err(|e| brief(&e))
     }
 }

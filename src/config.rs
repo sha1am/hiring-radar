@@ -46,6 +46,8 @@ pub struct Crawl {
     pub target_search_secs: u64,
     pub broad_search_secs: u64,
     #[serde(default)]
+    pub fast_board_secs: Option<u64>,
+    #[serde(default)]
     pub jitter_secs: u64,
     #[serde(default)]
     pub linkedin_queries: Vec<LinkedInQuery>,

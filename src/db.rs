@@ -255,6 +255,19 @@ pub async fn seen_count(pool: &SqlitePool, source: &str) -> anyhow::Result<i64> 
     Ok(n)
 }
 
+/// A read-only snapshot allows quick metadata checks before fetching large descriptions.
+/// The insert during ingestion remains the final authority on duplicates.
+pub async fn seen_keys(
+    pool: &SqlitePool,
+    source: &str,
+) -> anyhow::Result<std::collections::HashSet<String>> {
+    let rows: Vec<String> = sqlx::query_scalar("SELECT urn FROM seen WHERE source = ?")
+        .bind(source)
+        .fetch_all(pool)
+        .await?;
+    Ok(rows.into_iter().collect())
+}
+
 /// Records the URN. Returns true if it was newly inserted (i.e. genuinely new to us).
 pub async fn record_seen(
     pool: &SqlitePool,

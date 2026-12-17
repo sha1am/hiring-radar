@@ -8,11 +8,8 @@ use crate::timeparse;
 pub const SOURCE: &str = "greenhouse";
 
 pub fn to_post(board: &str, company: &str, j: Job) -> RawPost {
-    // first_published is what "posted" means; updated_at is the fallback, and
-    // it makes an edited listing look new. Better than treating everything as
-    // brand new, which is what no timestamp at all would do.
-    let posted_at = timeparse::parse_opt(j.first_published.as_deref())
-        .or_else(|| timeparse::parse_opt(j.updated_at.as_deref()));
+    // An edit to an old listing is not a new opening.
+    let posted_at = timeparse::parse_opt(j.first_published.as_deref());
 
     RawPost {
         source: SOURCE.into(),
@@ -20,7 +17,10 @@ pub fn to_post(board: &str, company: &str, j: Job) -> RawPost {
         external_id: format!("{board}:{}", j.id),
         url: j.absolute_url.clone(),
         title: j.title,
-        company: company.to_string(),
+        company: j
+            .company_name
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or_else(|| company.to_string()),
         location: j.location.map(|l| l.name),
         body: strip_html(&j.content),
         posted_at,
@@ -62,6 +62,13 @@ mod tests {
         let p = to_post("acme", "Acme", job());
         let first = timeparse::parse("2026-09-01T10:00:00Z").unwrap();
         assert_eq!(p.posted_at, Some(first));
+    }
+
+    #[test]
+    fn a_recent_edit_is_not_a_publication_date() {
+        let mut item = job();
+        item.first_published = None;
+        assert_eq!(to_post("acme", "Acme", item).posted_at, None);
     }
 
     #[test]

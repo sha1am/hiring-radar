@@ -32,10 +32,14 @@ pub struct RawPost {
 impl RawPost {
     /// Stable dedup key across restarts: hash of source + external id.
     pub fn urn(&self) -> String {
+        Self::key(&self.source, &self.external_id)
+    }
+
+    pub fn key(source: &str, external_id: &str) -> String {
         let mut h = blake3::Hasher::new();
-        h.update(self.source.as_bytes());
+        h.update(source.as_bytes());
         h.update(b"|");
-        h.update(self.external_id.as_bytes());
+        h.update(external_id.as_bytes());
         h.finalize().to_hex().to_string()
     }
 
