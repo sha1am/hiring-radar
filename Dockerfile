@@ -65,8 +65,10 @@ COPY --from=ui /ui/dist /app/ui
 # something. Compose bind-mounts ./companies over this, so editing the files on
 # the host takes effect on the next crawl — no rebuild, no restart. Baking them
 # in as well means the image still works when run without compose.
-COPY companies /app/companies
-COPY config.render.toml /app/config.render.toml
+# Some local checkouts use mode 0600. Keep those inputs readable by the
+# runtime account without granting access to other users.
+COPY --chown=radar:radar companies /app/companies
+COPY --chown=radar:radar config.render.toml /app/config.render.toml
 
 USER radar
 WORKDIR /app
