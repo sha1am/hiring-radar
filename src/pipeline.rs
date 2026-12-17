@@ -63,7 +63,11 @@ pub async fn ingest(state: &AppState, post: RawPost, backfill: bool) -> anyhow::
     //     not a weak match, and because storing them buries every facet list on
     //     the dashboard under words from someone else's career.
     let profile = state.profile().await;
-    if profile.is_engineering() {
+    let engineering_search = !live.titles.is_empty()
+        && live.titles.iter().all(|title| {
+            crate::enrich::engineering_title(title) || title.eq_ignore_ascii_case("sde")
+        });
+    if profile.is_engineering() || engineering_search {
         if let Some(field) = crate::enrich::off_discipline(&post.title) {
             tracing::debug!(title = %post.title, field, "dropped: another discipline");
             return Ok(Outcome::OffDiscipline);
@@ -97,6 +101,9 @@ pub async fn ingest(state: &AppState, post: RawPost, backfill: bool) -> anyhow::
         (score, matched, None)
     };
 
+    // Release the Arc before observe_corpus mutates it to avoid copying the entire
+    // vocabulary on every job in a large batch.
+    drop(matcher);
     // Every classified post feeds the IDF corpus, including ones about to be
     // dropped — a post we don't want still tells us which terms are common.
     state.observe_corpus(&tokenize(&post.haystack())).await;

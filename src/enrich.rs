@@ -771,15 +771,19 @@ fn first_match(hay: &str, rules: &[(&str, &[&str])]) -> Option<String> {
 /// nowhere. A wrong number here is worse than none — it puts the row behind a
 /// filter it does not belong to.
 pub fn years(hay: &str) -> (Option<i64>, Option<i64>) {
-    let bytes: Vec<char> = hay.chars().collect();
     let mut best: Option<(i64, Option<i64>)> = None;
 
-    for (i, w) in hay.match_indices("year") {
+    for (i, _) in hay.match_indices("year") {
         // Look back a short window — long enough for "at least 3 to 5 ", short
         // enough not to reach the previous sentence.
-        let start = i.saturating_sub(24);
-        let window: String = hay[start..i].to_string();
-        let _ = (w, &bytes);
+        // A byte offset can split a multibyte character and panic the crawl task.
+        let prefix = &hay[..i];
+        let start = prefix
+            .char_indices()
+            .rev()
+            .nth(23)
+            .map_or(0, |(index, _)| index);
+        let window = &prefix[start..];
 
         let nums: Vec<i64> = window
             .split(|c: char| !c.is_ascii_digit())
@@ -1298,6 +1302,12 @@ pub fn build_enricher(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn years_uses_unicode_boundaries() {
+        let text = format!("•{}5+ years", " ".repeat(20));
+        assert_eq!(super::years(&text), (Some(5), None));
+    }
+
     use super::*;
     use crate::model::ApplyChannel;
 

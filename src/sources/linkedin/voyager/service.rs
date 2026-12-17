@@ -84,7 +84,7 @@ impl JobSource for Voyager {
     }
 
     fn is_enabled(&self, s: &Settings) -> bool {
-        s.voyager_enabled
+        s.voyager_enabled && self.cfg.li_at.is_some()
     }
 
     async fn fetch(&self, live: &Settings) -> anyhow::Result<Fetched> {
@@ -93,7 +93,11 @@ impl JobSource for Voyager {
             return Ok(out);
         }
         if let Some(why) = self.missing(live) {
-            out.fail(why);
+            if self.cfg.li_at.is_none() && live.mode == "all" {
+                out.info("Private LinkedIn feed skipped. No account connected.");
+            } else {
+                out.fail(why);
+            }
             tracing::debug!(why, "voyager not configured; skipping");
             return Ok(out);
         }

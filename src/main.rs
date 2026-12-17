@@ -384,6 +384,7 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
                 let bootstrapping = db::seen_count(&state.pool, &name).await.unwrap_or(0) == 0;
                 let mut new_count = 0;
                 let mut backfilled = 0;
+                let mut last_update = std::time::Instant::now();
                 for post in posts {
                     let urn = post.urn();
                     let is_new = db::record_seen(&state.pool, &urn, &name, bootstrapping)
@@ -404,6 +405,10 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
                         }
                         Ok(outcome) => {
                             state.with_status(&name, |s| s.note_outcome(&outcome)).await;
+                            if last_update.elapsed() >= Duration::from_secs(10) {
+                                state.notify_ui();
+                                last_update = std::time::Instant::now();
+                            }
                             if bootstrapping {
                                 backfilled += 1;
                             } else {
