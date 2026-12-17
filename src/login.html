@@ -20,6 +20,9 @@ button:hover{background:#fff}
 :focus-visible{outline:2px solid #5eead4;outline-offset:3px}
 [role=alert]{color:#fda4af;font-size:.9rem;margin:0 0 1rem}
 [role=alert]:empty{display:none}
+a{color:#5eead4}
+#google-button{min-height:44px}
+#google-status{font-size:.95rem}
 </style>
 </head>
 <body>
@@ -29,14 +32,10 @@ button:hover{background:#fff}
 <circle cx="16" cy="16" r="14"/><circle cx="16" cy="16" r="8" opacity=".5"/><path d="M16 16L26 6"/><circle cx="16" cy="16" r="2" fill="currentColor"/><circle cx="9" cy="12" r="1.6" fill="currentColor"/>
 </svg>Hiring Radar
 </header>
-<h1>Sign in</h1>
-<p>Enter your access key to open your private dashboard.</p>
-<form action="/login" method="post">
-<label for="key">Access key</label>
-<input id="key" type="password" name="key" autocomplete="current-password" required autofocus>
-<div role="alert"><!--error--></div>
-<button type="submit">Sign in</button>
-</form>
+<h1>{{title}}</h1>
+<div role="alert" id="error"><!--error--></div>
+<!--google-->
+<!--key-->
 </main>
 </body>
 </html>

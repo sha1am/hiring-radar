@@ -54,7 +54,8 @@ want after a rename; if not, copy the old volume across before starting.
 
 ## Owner access and hosting
 
-The server requires a generated owner key. Keep the file private and save the
+The server uses a generated key for initial setup. Google sign-in replaces it
+after the owner verifies their Gmail account. Keep the file private and save the
 key in your password manager. Only its SHA-256 verifier belongs in the server
 environment. Use the generator above, since a short human password would be
 easy to guess offline. To rotate, move the key file aside, rerun the script,
@@ -64,9 +65,32 @@ all sessions. Sessions also expire after 24 hours or when you sign out.
 Keep local Docker bound to loopback. Hosted deployments need HTTPS and
 `RADAR_BASE_URL` set to the exact public origin. Render supplies this through
 `RENDER_EXTERNAL_URL`. Browser writes require a matching Origin. Only the
-login page and data-free checks at `/healthz` and `/readyz` are public.
+login endpoints and data-free checks at `/healthz` and `/readyz` are public.
 For Vite development, set `RADAR_BASE_URL=http://127.0.0.1:5173` on the
 backend and use that exact address in the browser.
+
+### Sign in with Google
+
+1. In [Google Auth Platform](https://console.cloud.google.com/auth/clients)
+   select a project and complete branding. For a personal Gmail account, choose
+   an external audience and add the owner as a test user if in testing.
+2. Create a **Web application** client and add the exact site origin under
+   **Authorized JavaScript origins**. For this deployment use
+   `https://hiring-radar-19mh.onrender.com` without a path. The
+   [Google Identity Services](https://developers.google.com/identity/gsi/web/guides/get-google-api-clientid)
+   popup uses a same-origin POST. No redirect URI or client secret is needed.
+3. Open **Settings → Manage Google sign-in**. Confirm the owner address, enter
+   the public Web client ID ending in `.apps.googleusercontent.com` and sign
+   in with the chosen Google account. The address is locked once saved.
+4. The server verifies the signature, issuer, audience, time, one-time nonce,
+   and verified Gmail address. The first successful sign-in binds Google's
+   account ID in the private database, revokes old sessions and disables key
+   login. Keep the verifier configured for startup. Rotating it does not
+   override a linked account.
+
+The hosted and local databases have separate owner settings. For a local client
+register the exact local origin in Google Cloud. Keep the client available in
+Google Cloud after linking it. Removing it can lock you out.
 
 ### Render
 

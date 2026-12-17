@@ -1301,12 +1301,12 @@ mod tests {
     ///
     /// Isolation comes from emptying the tables at the start of each test
     /// instead, under a lock that keeps them from interleaving.
-    static DB_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    static DB_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     static POOL: tokio::sync::OnceCell<SqlitePool> = tokio::sync::OnceCell::const_new();
 
     /// Take the lock, get the pool, and start from an empty board.
-    async fn fixture() -> (std::sync::MutexGuard<'static, ()>, &'static SqlitePool) {
-        let guard = DB_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    async fn fixture() -> (tokio::sync::MutexGuard<'static, ()>, &'static SqlitePool) {
+        let guard = DB_LOCK.lock().await;
         let pool = POOL
             .get_or_init(|| async {
                 let dir =

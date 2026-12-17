@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Connect Google · Hiring Radar</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#020617;color:#f1f5f9;font:1rem/1.55 system-ui,sans-serif;color-scheme:dark}
+main{max-width:36rem;margin:8vh auto;padding:1.5rem}h1{font-size:2rem;letter-spacing:-.035em}
+a{color:#5eead4}p,li{color:#b5c3d7}li+li{margin-top:.5rem}code{display:block;color:#fff;user-select:all;overflow-wrap:anywhere}
+input,button{display:block;width:100%;font:inherit;border-radius:.6rem;padding:.75rem 1rem}
+input{margin:.4rem 0 1.2rem;background:#0f172a;border:1px solid #334155}
+button{cursor:pointer;background:#e2e8f0;border:0;font-weight:650;color:#020617}
+</style>
+</head>
+<body>
+<main>
+<a href="/">Back to Hiring Radar</a>
+<h1>Connect Google</h1>
+<p>Only the Gmail account below can sign in. After its first successful Google sign-in, your access key will stop working on this site.</p>
+<ol>
+<li>Open <a href="https://console.cloud.google.com/auth/clients" target="_blank" rel="noopener noreferrer">Google Auth Platform</a> and select a project. If prompted, complete the branding setup and add the owner as a test user.</li>
+<li>Choose <strong>Create client</strong> and <strong>Web application</strong>. Add this exact address under <strong>Authorized JavaScript origins</strong>.
+<code>{{origin}}</code></li>
+<li>Save and paste only the public client ID below. Leave the client secret in Google Cloud.</li>
+</ol>
+<form action="/auth/google/setup" method="post">
+<label>Owner Gmail address<input type="email" name="email" required autocomplete="off" value="{{email}}" {{locked}}></label>
+<label>Web client ID<input name="client_id" required autocomplete="off" spellcheck="false" value="{{client}}" placeholder="123456789-example.apps.googleusercontent.com"></label>
+<button type="submit">Continue to Google sign-in</button>
+</form>
+</main>
+</body>
+</html>

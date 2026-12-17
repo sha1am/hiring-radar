@@ -322,6 +322,11 @@ export function SettingsPanel() {
 
   return (
     <div className="space-y-4 pb-16">
+      <Section title="Account">
+        <a className="text-sm text-sky-300 hover:underline" href="/auth/google/setup">
+          Manage Google sign-in
+        </a>
+      </Section>
       <Section title="First-hour phone alerts">
         <p className="text-sm leading-6 text-slate-400">
           Get a push for new matches with a timestamp in the last hour. Jobs meeting your score floor

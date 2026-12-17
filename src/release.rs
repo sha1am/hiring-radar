@@ -192,6 +192,27 @@ fn adaptive_bar(rel: &crate::settings::Settings, remaining: i64) -> f64 {
     rel.adaptive_start - (rel.adaptive_start - rel.adaptive_end) * free
 }
 
+/// Hourly digest of marginal-tier matches. Small, separate from the instant path.
+pub async fn digest(state: &AppState) -> anyhow::Result<()> {
+    if state.cfg.email.smtp_password.is_none() {
+        return Ok(());
+    }
+    let mut batch = db::digest_batch(&state.pool, 50).await?;
+    if batch.is_empty() {
+        return Ok(());
+    }
+    batch.sort_by(|a, b| {
+        b.live_priority()
+            .partial_cmp(&a.live_priority())
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+    batch.truncate(10);
+    notify::email_digest(&state.cfg, &batch).await?;
+    let ids: Vec<i64> = batch.iter().map(|c| c.id).collect();
+    db::mark_digested(&state.pool, &ids).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,25 +265,4 @@ mod tests {
         s.per_hour_cap = 0;
         assert!(adaptive_bar(&s, 0).is_finite());
     }
-}
-
-/// Hourly digest of marginal-tier matches. Small, separate from the instant path.
-pub async fn digest(state: &AppState) -> anyhow::Result<()> {
-    if state.cfg.email.smtp_password.is_none() {
-        return Ok(());
-    }
-    let mut batch = db::digest_batch(&state.pool, 50).await?;
-    if batch.is_empty() {
-        return Ok(());
-    }
-    batch.sort_by(|a, b| {
-        b.live_priority()
-            .partial_cmp(&a.live_priority())
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-    batch.truncate(10);
-    notify::email_digest(&state.cfg, &batch).await?;
-    let ids: Vec<i64> = batch.iter().map(|c| c.id).collect();
-    db::mark_digested(&state.pool, &ids).await?;
-    Ok(())
 }

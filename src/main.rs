@@ -65,6 +65,7 @@ async fn main() -> anyhow::Result<()> {
     let mut db_path = std::env::var("RADAR_DB").unwrap_or_else(|_| "hiring.db".into());
     let backup = storage::Backup::restore(&mut db_path).await?;
     let pool = db::connect(&format!("sqlite:{db_path}?mode=rwc")).await?;
+    let auth = auth.with_google(pool.clone(), backup.clone()).await?;
     tracing::info!(db = %db_path, "database ready");
 
     let http = reqwest::Client::builder()

@@ -1,5 +1,8 @@
 //! Single-owner login. The verifier is the SHA-256 of a random 256-bit key,
 //! never a user-selected password. Sessions are revoked on logout or restart.
+mod google;
+#[cfg(test)]
+mod google_tests;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
@@ -25,6 +28,7 @@ const LOGIN: &str = include_str!("login.html");
 #[derive(Default)]
 struct Sessions {
     active: HashMap<String, Instant>,
+    nonces: HashMap<String, Instant>,
     failures: u32,
     retry_at: Option<Instant>,
 }
@@ -35,6 +39,8 @@ pub struct Auth {
     origin: String,
     secure: bool,
     sessions: Arc<Mutex<Sessions>>,
+    owner: Arc<tokio::sync::RwLock<Option<google::Owner>>>,
+    google: Option<Arc<google::Google>>,
 }
 
 impl Auth {
@@ -63,6 +69,8 @@ impl Auth {
             origin: url.origin().ascii_serialization(),
             secure,
             sessions: Default::default(),
+            owner: Default::default(),
+            google: None,
         })
     }
 
@@ -74,14 +82,19 @@ impl Auth {
         }
     }
 
+    pub async fn with_google(
+        mut self,
+        pool: sqlx::SqlitePool,
+        backup: Option<Arc<crate::storage::Backup>>,
+    ) -> anyhow::Result<Self> {
+        let (google, owner) = google::Google::load(pool, backup).await?;
+        self.google = Some(Arc::new(google));
+        self.owner = Arc::new(tokio::sync::RwLock::new(owner));
+        Ok(self)
+    }
+
     fn token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
-        headers
-            .get_all(header::COOKIE)
-            .iter()
-            .filter_map(|v| v.to_str().ok())
-            .flat_map(|v| v.split(';'))
-            .filter_map(|part| part.trim().split_once('='))
-            .find_map(|(name, val)| (name == self.cookie_name()).then_some(val))
+        cookie_value(headers, self.cookie_name())
     }
 
     fn redirect(&self, token: &str, age: u64, location: &str) -> Response {
@@ -99,16 +112,62 @@ impl Auth {
         // Layer the entire dashboard, including static fallback, SSE, and both
         // upload paths. Add only the sign-in endpoints outside this boundary.
         dashboard
+            .merge(
+                Router::new()
+                    .route(
+                        "/auth/google/setup",
+                        get(google::setup_page).post(google::setup),
+                    )
+                    .layer(DefaultBodyLimit::max(1024))
+                    .with_state(self.clone()),
+            )
             .layer(middleware::from_fn_with_state(self.clone(), require_login))
             .merge(
                 Router::new()
-                    .route("/login", get(|| async { Html(LOGIN) }).post(login))
+                    .route("/login", get(show_login).post(login))
+                    .route(
+                        "/login/google.js",
+                        get(|| async {
+                            (
+                                [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
+                                include_str!("auth/google.js"),
+                            )
+                        }),
+                    )
                     .route("/logout", post(logout))
                     .layer(DefaultBodyLimit::max(1024))
+                    .route(
+                        "/login/google",
+                        post(google::sign_in).layer(DefaultBodyLimit::max(8192)),
+                    )
                     .with_state(self.clone()),
             )
             .layer(middleware::from_fn_with_state(self, browser_policy))
     }
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, key: &str) -> Option<&'a str> {
+    headers
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|part| part.trim().split_once('='))
+        .find_map(|(name, val)| (name == key).then_some(val))
+}
+
+async fn show_login(
+    State(auth): State<Auth>,
+    axum::extract::Query(query): axum::extract::Query<HashMap<String, String>>,
+) -> Response {
+    let owner = auth.owner.read().await;
+    google::login_page(
+        &auth,
+        owner.as_ref(),
+        query.get("setup").is_some_and(|q| q == "google"),
+        "",
+        StatusCode::OK,
+    )
 }
 
 async fn browser_policy(State(auth): State<Auth>, request: Request, next: Next) -> Response {
@@ -127,15 +186,14 @@ async fn browser_policy(State(auth): State<Auth>, request: Request, next: Next) 
         header::CACHE_CONTROL,
         HeaderValue::from_static("private, no-store"),
     );
-    headers.insert(
-        header::REFERRER_POLICY,
-        HeaderValue::from_static("same-origin"),
-    );
+    headers
+        .entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("same-origin"));
     headers.insert(
         header::X_CONTENT_TYPE_OPTIONS,
         HeaderValue::from_static("nosniff"),
     );
-    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static(
+    headers.entry(header::CONTENT_SECURITY_POLICY).or_insert(HeaderValue::from_static(
         "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
     response
 }
@@ -152,6 +210,9 @@ async fn require_login(State(auth): State<Auth>, request: Request, next: Next) -
     if valid {
         return next.run(request).await;
     }
+    if request.uri().path() == "/auth/google/setup" && request.method() == Method::GET {
+        return Redirect::to("/login?setup=google").into_response();
+    }
     if request.uri().path() == "/" && request.method() == Method::GET {
         return Redirect::to("/login").into_response();
     }
@@ -161,15 +222,25 @@ async fn require_login(State(auth): State<Auth>, request: Request, next: Next) -
 #[derive(Deserialize)]
 struct Login {
     key: String,
+    setup: Option<String>,
 }
 
 async fn login(State(auth): State<Auth>, Form(form): Form<Login>) -> Response {
+    let owner = auth.owner.read().await;
+    if owner.as_ref().is_some_and(google::Owner::linked) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
     let now = Instant::now();
     let mut sessions = auth.sessions.lock().unwrap();
+    let setup = form.setup.as_deref() == Some("google");
     if sessions.retry_at.is_some_and(|time| time > now) {
-        return login_error(
-            StatusCode::TOO_MANY_REQUESTS,
+        drop(sessions);
+        return google::login_page(
+            &auth,
+            owner.as_ref(),
+            setup,
             "Too many attempts. Wait a minute and try again.",
+            StatusCode::TOO_MANY_REQUESTS,
         );
     }
     let digest = format!("{:x}", Sha256::digest(form.key.trim().as_bytes()));
@@ -179,31 +250,40 @@ async fn login(State(auth): State<Auth>, Form(form): Form<Login>) -> Response {
             sessions.retry_at = Some(now + Duration::from_secs(60));
             sessions.failures = 0;
         }
-        return login_error(
-            StatusCode::UNAUTHORIZED,
+        drop(sessions);
+        return google::login_page(
+            &auth,
+            owner.as_ref(),
+            setup,
             "That access key didn’t match. Please try again.",
+            StatusCode::UNAUTHORIZED,
         );
     }
     sessions.failures = 0;
     sessions.retry_at = None;
-    sessions.active.retain(|_, until| *until > now);
-    if sessions.active.len() >= MAX_SESSIONS {
-        if let Some((key, _)) = sessions.active.iter().min_by_key(|(_, end)| **end) {
-            let oldest = key.clone();
-            sessions.active.remove(&oldest);
-        }
-    }
-    let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
-    let token = blake3::Hash::from(bytes).to_hex().to_string();
-    sessions
-        .active
-        .insert(token.clone(), now + Duration::from_secs(LIFETIME));
-    auth.redirect(&token, LIFETIME, "/")
+    drop(sessions);
+    auth.start_session(if setup { "/auth/google/setup" } else { "/" })
 }
 
-fn login_error(status: StatusCode, message: &str) -> Response {
-    (status, Html(LOGIN.replace("<!--error-->", message))).into_response()
+impl Auth {
+    fn start_session(&self, location: &str) -> Response {
+        let now = Instant::now();
+        let mut sessions = self.sessions.lock().unwrap();
+        sessions.active.retain(|_, until| *until > now);
+        if sessions.active.len() >= MAX_SESSIONS {
+            if let Some((key, _)) = sessions.active.iter().min_by_key(|(_, end)| **end) {
+                let oldest = key.clone();
+                sessions.active.remove(&oldest);
+            }
+        }
+        let mut bytes = [0u8; 32];
+        OsRng.fill_bytes(&mut bytes);
+        let token = blake3::Hash::from(bytes).to_hex().to_string();
+        sessions
+            .active
+            .insert(token.clone(), now + Duration::from_secs(LIFETIME));
+        self.redirect(&token, LIFETIME, location)
+    }
 }
 
 async fn logout(State(auth): State<Auth>, headers: HeaderMap) -> Response {
@@ -219,12 +299,12 @@ mod tests {
     use axum::body::Body;
     use tower::ServiceExt;
 
-    const ORIGIN: &str = "https://radar.example";
-    fn auth() -> Auth {
+    pub(super) const ORIGIN: &str = "https://radar.example";
+    pub(super) fn auth() -> Auth {
         Auth::new(ORIGIN, &format!("{:x}", Sha256::digest(b"fixture"))).unwrap()
     }
 
-    fn app(a: Auth) -> Router {
+    pub(super) fn app(a: Auth) -> Router {
         a.protect(
             Router::new()
                 .route(
@@ -236,7 +316,7 @@ mod tests {
         )
     }
 
-    async fn call(
+    pub(super) async fn call(
         app: &Router,
         url: &str,
         post_data: Option<&str>,

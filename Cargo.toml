@@ -35,8 +35,11 @@ pdf-extract = "0.7"
 crypto_box = { version = "0.9", features = ["seal"] }
 flate2 = "1"
 hex = "0.4"
+jsonwebtoken = { version = "12.0.0", default-features = false, features = ["rust_crypto"] }
 
 [dev-dependencies]
+rsa = "0.10"
+getrandom = {version = "0.4", features = ["sys_rng"]}
 tower = { version = "0.5", features = ["util"] }
 
 [profile.release]
