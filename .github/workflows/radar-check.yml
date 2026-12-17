@@ -4,7 +4,7 @@ name: Check live Hiring Radar
 # checks. No browser session, access key, or database credential is required.
 on:
   schedule:
-    - cron: '17 */3 * * *'
+    - cron: '11,41 * * * *'
   workflow_dispatch:
   push:
     branches: [main]
