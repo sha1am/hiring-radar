@@ -1,0 +1,44 @@
+name: Check live Hiring Radar
+
+# A cold start runs the crawlers. Leave the service free to sleep between
+# checks. No browser session, access key, or database credential is required.
+on:
+  schedule:
+    - cron: '11,41 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/radar-check.yml']
+
+permissions: {}
+concurrency: radar-production-check
+
+jobs:
+  smoke-test:
+    if: github.repository == 'sha1am/hiring-radar'
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    env:
+      HOST: https://hiring-radar-19mh.onrender.com
+    steps:
+      - name: Verify readiness and authentication
+        shell: bash
+        run: |
+          set -euo pipefail
+          code() {
+            curl --silent --show-error --max-time 90 --output /dev/null --write-out '%{http_code}' "$HOST/$1"
+          }
+          curl --fail --silent --show-error --max-time 90 --retry 2 "$HOST/healthz" --output /dev/null
+          test "$(code login)" = 200
+          test "$(code api/settings)" = 401
+          test "$(code api/bootstrap)" = 401
+          test "$(code events)" = 401
+          for attempt in {1..12}; do
+            if [ "$(code readyz)" = 204 ]; then
+              echo 'Job ingest and checkpoint are ready.'
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'No successful job fetch and checkpoint within two minutes.' >&2
+          exit 1
