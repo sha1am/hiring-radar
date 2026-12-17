@@ -121,6 +121,9 @@ pub struct EmailCfg {
 
 #[derive(Clone, Debug, Deserialize)]
 pub struct ServerCfg {
+    /// Enable only with a paired private backup Site that supports POST /probe.
+    #[serde(default)]
+    pub external_monitor: bool,
     pub bind: String,
     pub base_url: String,
     /// Default trailing window for the radar view, in hours. The dashboard can

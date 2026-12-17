@@ -55,6 +55,7 @@ smtp_user = "owner@example.invalid"
 from = "Hiring Radar <owner@example.invalid>"
 
 [server]
+external_monitor = true
 prune_after_days = 7
 bind     = "0.0.0.0:8080"
 base_url = "https://example.invalid"

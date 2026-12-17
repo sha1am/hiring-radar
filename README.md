@@ -74,13 +74,27 @@ The Blueprint in `render.yaml` uses a single free Docker web service.
 Use the output of `./scripts/create-key.py` to set `RADAR_ACCESS_SHA256`
 in the Render dashboard. Do not upload the key file, local config, or .env.
 The hosted configuration uses public job boards and dashboard-only alerts.
-Free Render instances sleep when idle. The local SQLite file is ephemeral
-on this tier. For durable history, the Render service uses a private backup Site. Keep this
-Site restricted to the owner. Local Docker still uses its named volume.
+The running service asks its private backup Site to check the public readiness
+endpoint every six minutes. The Site checks for a saved snapshot and a completed
+crawl and keeps the most recent 240 results on its [owner-only status page](https://hiring-radar-store-19mh.fair-wave-2715.chatgpt.site/).
+Only the fixed public readiness URL is requested. Keep the Site private.
+
+[Render Free](https://render.com/articles/do-render-apps-sleep-or-have-cold-starts)
+sleeps after 15 minutes of inactivity. These checks provide inbound traffic
+while the app is running. If the app stops completely, a visitor or the separate
+GitHub check can restart it. A 31-day month uses up to 744 of the workspace's
+750 free hours. Other services share those hours and the bandwidth allowance.
+Set `server.external_monitor = false` in the hosted config to allow idle sleep.
+Local Docker has no external monitor and still uses its named volume.
 
 The hosted service restores the last compressed SQLite snapshot on startup.
-It checkpoints after the first minute and every nine minutes while awake.
-Authenticated edits also trigger a checkpoint. A failed restore stops startup
+The first checkpoints run after about one and ten minutes. While the monitor
+is healthy, later automatic checkpoints scale with compressed size from nine
+minutes to two hours, targeting about 2 GB per month for routine transfers.
+The target excludes unusually large snapshots, restarts, edits, and alerts.
+Authenticated edits and successful alerts trigger immediate checkpoints.
+A restart can lose unsaved scan results. The next scan rediscovers live listings.
+A failed restore stops startup
 to protect the remote data. A conflicting write fails instead of replacing
 a newer snapshot. A single instance is required. Snapshot size is capped at
 32 MiB compressed, 192 MiB expanded. The hosted starter config prunes unacted
@@ -95,8 +109,8 @@ as `RADAR_STORAGE_URL` in Render. Only sealed ciphertext and the endpoint may ap
 A new seed requires resealing. Verify a normal start and a subsequent restart
 before relying on a new pairing.
 
-[The scheduled production check](.github/workflows/radar-check.yml) runs at
-minutes 11 and 41 each hour on the default GitHub branch. It checks sign-in
+[The independent recovery check](.github/workflows/radar-check.yml) is scheduled
+for minutes 11 and 41 each hour on the default GitHub branch. It checks sign-in
 enforcement, completed board ingestion and checkpoint health without credentials.
 A cold start runs a scan. [Render Free](https://render.com/docs/free) sleeps
 after 15 idle minutes, and [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)

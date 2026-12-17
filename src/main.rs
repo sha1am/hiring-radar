@@ -345,7 +345,9 @@ async fn main() -> anyhow::Result<()> {
     let listener = TcpListener::bind(&cfg.server.bind).await?;
     tracing::info!("dashboard on {}", cfg.server.base_url);
     if let Some(store) = &backup {
-        store.clone().start(pool.clone());
+        store
+            .clone()
+            .start(pool.clone(), cfg.server.external_monitor);
     }
     axum::serve(listener, web::router(state, auth, backup)).await?;
     Ok(())

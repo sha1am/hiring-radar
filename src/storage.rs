@@ -20,7 +20,7 @@ use std::{
     io::{Read, Write},
     path::Path,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
     },
     time::Duration,
@@ -58,6 +58,8 @@ pub struct Backup {
     version: Mutex<Version>,
     file: String,
     synced: AtomicBool,
+    snapshot_bytes: AtomicUsize,
+    monitor_ok: AtomicBool,
 }
 
 fn version(response: &reqwest::Response) -> anyhow::Result<String> {
@@ -138,6 +140,7 @@ impl Backup {
             etag: "empty".into(),
             checksum: None,
         };
+        let mut snapshot_bytes = 0;
         let ephemeral = format!("{}.{:016x}.db", path, rand::random::<u64>());
         match response.status().as_u16() {
             204 if response
@@ -150,6 +153,7 @@ impl Backup {
             200 => {
                 state.etag = version(&response)?;
                 let bytes = response.bytes().await?;
+                snapshot_bytes = bytes.len();
                 state.checksum = Some(blake3::hash(&bytes));
                 let database = tokio::task::spawn_blocking(move || unpack(&bytes)).await??;
                 fs::write(&ephemeral, database).await?;
@@ -164,6 +168,8 @@ impl Backup {
             version: Mutex::new(state),
             file: format!("{path}.snapshot"),
             synced: AtomicBool::new(false),
+            snapshot_bytes: AtomicUsize::new(snapshot_bytes),
+            monitor_ok: AtomicBool::new(false),
         })))
     }
 
@@ -209,23 +215,84 @@ impl Backup {
         );
         current.etag = version(&response)?;
         current.checksum = Some(checksum);
+        self.snapshot_bytes.store(size, Ordering::Relaxed);
         tracing::info!(size, "database snapshot saved");
         Ok(())
     }
 
-    pub fn start(self: Arc<Self>, pool: SqlitePool) {
+    pub fn start(self: Arc<Self>, pool: SqlitePool, external_monitor: bool) {
+        if external_monitor {
+            let store = self.clone();
+            tokio::spawn(async move {
+                // Allow the first fetch and checkpoint to finish before the first check.
+                tokio::time::sleep(Duration::from_secs(80)).await;
+                let instance = format!("{:016x}", rand::random::<u64>());
+                let mut checks = tokio::time::interval(Duration::from_secs(360));
+                checks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+                loop {
+                    checks.tick().await;
+                    let ok = match probe(&store.http, &store.endpoint, &instance).await {
+                        Ok(()) => true,
+                        Err(err) => {
+                            tracing::warn!(%err, "external crawler readiness check failed");
+                            false
+                        }
+                    };
+                    store.monitor_ok.store(ok, Ordering::Relaxed);
+                }
+            });
+        }
         tokio::spawn(async move {
-            // A first checkpoint for fast boards, then another inside Render's
-            // idle window for the slower Workday crawl. Skip identical writes.
             tokio::time::sleep(Duration::from_secs(60)).await;
             loop {
-                if let Err(err) = self.save(&pool).await {
-                    tracing::error!(%err,"database backup failed");
-                }
-                tokio::time::sleep(Duration::from_secs(540)).await;
+                let delay = match self.save(&pool).await {
+                    Err(err) => {
+                        tracing::error!(%err, "database backup failed");
+                        Duration::from_secs(120)
+                    }
+                    Ok(()) => checkpoint_interval(
+                        self.snapshot_bytes.load(Ordering::Relaxed),
+                        self.monitor_ok.load(Ordering::Relaxed),
+                    ),
+                };
+                tokio::time::sleep(delay).await;
             }
         });
     }
+}
+
+// Send the private service header only to the paired Site. The Site has a fixed
+// public readiness URL and never forwards the inbound headers or snapshot.
+async fn probe(http: &Client, endpoint: &Url, instance: &str) -> anyhow::Result<()> {
+    let response = http
+        .post(endpoint.join("/probe")?)
+        .header("x-radar-instance", instance)
+        .timeout(Duration::from_secs(30))
+        .send()
+        .await?;
+    ensure!(
+        response.status().as_u16() == 200,
+        "Site monitor HTTP {}",
+        response.status()
+    );
+    let result: serde_json::Value = response.json().await?;
+    ensure!(
+        result["ready"] == true && result["code"] == 204 && result["instance"] == instance,
+        "invalid external readiness response"
+    );
+    Ok(())
+}
+
+// Running all month at the old nine-minute cadence would upload >5 GB even
+// for 1.1 MB snapshots. Pace periodic transfers at ~2 GB per 31 days. Startup,
+// user edits, and successful alert claims still get independent checkpoints.
+fn checkpoint_interval(size: usize, monitored: bool) -> Duration {
+    let seconds = if monitored {
+        ((size as u64 * 31 * 86400).div_ceil(2_000_000_000)).clamp(540, 7200)
+    } else {
+        540
+    };
+    Duration::from_secs(seconds)
 }
 
 pub async fn persist_changes(
@@ -251,6 +318,38 @@ pub async fn persist_changes(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn continuous_snapshots_scale_with_database_size() {
+        assert_eq!(checkpoint_interval(1_100_000, false).as_secs(), 540);
+        assert_eq!(checkpoint_interval(20_000, true).as_secs(), 540);
+        for bytes in [1_100_000, 2_300_000, 4_800_000] {
+            let wait = checkpoint_interval(bytes, true).as_secs();
+            let transfers = 31 * 86400 / wait;
+            assert!(transfers * bytes as u64 <= 2_000_000_000);
+        }
+        assert_eq!(checkpoint_interval(MAX_SNAPSHOT, true).as_secs(), 7200);
+    }
+
+    #[tokio::test]
+    async fn monitor_needs_a_fresh_response_for_its_own_instance() {
+        use axum::{routing::post, Json, Router};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let app = Router::new().route(
+            "/probe",
+            post(|headers: axum::http::HeaderMap| async move {
+                assert!(headers.contains_key("x-radar-instance"));
+                Json(serde_json::json!({"ready":true,"code":204,"instance":"a"}))
+            }),
+        );
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let endpoint = Url::parse(&format!("http://{addr}/snapshot")).unwrap();
+        let http = Client::new();
+        assert!(probe(&http, &endpoint, "a").await.is_ok());
+        assert!(probe(&http, &endpoint, "b").await.is_err());
+        server.abort();
+    }
+
     #[test]
     fn checks_snapshot_format_before_restoring() {
         let sample = b"SQLite format 3\0content";
