@@ -16,6 +16,11 @@ async fn begin(router: &Router) -> (String, String) {
         .to_str()
         .unwrap()
         .contains("https://accounts.google.com/gsi/client"));
+    let policy = res.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap();
+    assert!(policy.contains("img-src 'self' data:;"));
+    assert_eq!(policy.matches("data:").count(), 1);
     let cookie = res.headers()[header::SET_COOKIE]
         .to_str()
         .unwrap()

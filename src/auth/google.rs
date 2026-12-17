@@ -273,8 +273,7 @@ pub(super) fn login_page(
         if owner.linked() {
             key_form.clear();
         } else if !setup {
-            key_form =
-                r#"<p><a href="/login?setup=google">Use your key to change setup</a></p>"#.into();
+            key_form = r#"<p><a href="/login?setup=google">Manage sign-in setup</a></p>"#.into();
         }
     }
     let mut response = (status, Html(page.replace("<!--key-->", &key_form))).into_response();
@@ -282,8 +281,19 @@ pub(super) fn login_page(
         response
             .headers_mut()
             .insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).unwrap());
-        response.headers_mut().insert(header::CONTENT_SECURITY_POLICY,HeaderValue::from_static(
-            "default-src 'self'; script-src 'self' https://accounts.google.com/gsi/client; style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; frame-src https://accounts.google.com/gsi/; connect-src 'self' https://accounts.google.com/gsi/; object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"));
+        // The official Google button draws its logo from an embedded image.
+        // Allow data images only on this page. Scripts still need a trusted URL.
+        response.headers_mut().insert(
+            header::CONTENT_SECURITY_POLICY,
+            HeaderValue::from_static(concat!(
+                "default-src 'self'; img-src 'self' data:; ",
+                "script-src 'self' https://accounts.google.com/gsi/client; ",
+                "style-src 'self' 'unsafe-inline' https://accounts.google.com/gsi/style; ",
+                "frame-src https://accounts.google.com/gsi/; ",
+                "connect-src 'self' https://accounts.google.com/gsi/; ",
+                "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+            )),
+        );
         response.headers_mut().insert(
             header::REFERRER_POLICY,
             HeaderValue::from_static("strict-origin-when-cross-origin"),
