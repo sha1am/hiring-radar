@@ -46,7 +46,7 @@ pub fn posted_at(display: &str, now: i64) -> Option<i64> {
     } else if s.contains("hour") {
         Some(now - n * 3600)
     } else if s.contains("minute") {
-        Some(now)
+        Some(now - n * 60)
     } else if s.contains("month") {
         Some(now - n * 30 * day)
     } else {
@@ -73,7 +73,8 @@ pub fn to_post(
     let req = detail
         .as_ref()
         .and_then(|d| d.job_req_id.clone())
-        .or_else(|| p.bullet_fields.first().cloned())
+        .filter(|id| !id.is_empty())
+        .or_else(|| p.bullet_fields.first().filter(|id| !id.is_empty()).cloned())
         .unwrap_or_else(|| external_path.clone());
 
     // The detail call carries a real date. When we paid for it, use it.
@@ -145,6 +146,7 @@ mod tests {
     #[test]
     fn relative_dates_become_timestamps() {
         assert_eq!(posted_at("Posted Today", NOW), Some(NOW));
+        assert_eq!(posted_at("Posted 5 Minutes Ago", NOW), Some(NOW - 300));
         assert_eq!(posted_at("Posted Yesterday", NOW), Some(NOW - 86_400));
         assert_eq!(posted_at("Posted 3 Days Ago", NOW), Some(NOW - 3 * 86_400));
         assert_eq!(posted_at("Posted 5 Hours Ago", NOW), Some(NOW - 5 * 3600));

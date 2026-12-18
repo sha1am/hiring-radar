@@ -19,9 +19,18 @@ export function useEvents(onTick: () => void, debounceMs = 400) {
   useEffect(() => {
     const es = new EventSource('/events')
     let timer: number | undefined
-    es.onmessage = () => {
-      window.clearTimeout(timer)
-      timer = window.setTimeout(() => cb.current(), debounceMs)
+    let connected = false
+    const refresh = () => {
+      if (timer !== undefined) return
+      timer = window.setTimeout(() => {
+        timer = undefined
+        cb.current()
+      }, debounceMs)
+    }
+    es.onmessage = refresh
+    es.onopen = () => {
+      if (connected) refresh() // catch up on events lost during a disconnect
+      connected = true
     }
     // EventSource reconnects on its own; logging every blip would be noise.
     es.onerror = () => {}
@@ -78,6 +87,7 @@ export function useFilters(defaultHours: number): [Filters, (f: Filters) => void
     const p = new URLSearchParams(qs)
     const hours = Number(p.get('hours'))
     return {
+      time: p.get('time') === 'found' ? 'found' : 'posted',
       hours: Number.isFinite(hours) && hours > 0 ? hours : defaultHours,
       q: p.get('q') ?? '',
       source: p.get('source') ?? '',
@@ -100,6 +110,7 @@ export function useFilters(defaultHours: number): [Filters, (f: Filters) => void
   const setFilters = useCallback((f: Filters) => {
     setFiltersState(f)
     const p = new URLSearchParams()
+    if (f.time === 'found') p.set('time', f.time)
     if (f.hours) p.set('hours', String(f.hours))
     if (f.q) p.set('q', f.q)
     if (f.source) p.set('source', f.source)

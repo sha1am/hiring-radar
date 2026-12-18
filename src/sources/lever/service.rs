@@ -28,7 +28,11 @@ impl JobSource for Lever {
         s.lever_enabled
     }
 
-    async fn fetch(&self, s: &Settings) -> anyhow::Result<Fetched> {
+    async fn fetch(
+        &self,
+        s: &Settings,
+        batches: crate::sources::Batches,
+    ) -> anyhow::Result<Fetched> {
         let mut out = Fetched::default();
         if !s.lever_enabled {
             return Ok(out);
@@ -46,21 +50,23 @@ impl JobSource for Lever {
         }
 
         for slug in &slugs {
+            let mut board = Fetched::default();
             match self.client.postings(slug).await {
                 Err(why) => {
                     tracing::warn!(slug, why, "lever board failed");
-                    out.fail(format!("{slug}: {why}"));
+                    board.fail(format!("{slug}: {why}"));
                 }
                 Ok(postings) => {
-                    out.ok(format!("{slug}: {} jobs", postings.len()));
+                    board.ok(format!("{slug}: {} jobs", postings.len()));
                     let company = parse::company_for(slug);
-                    out.posts.extend(
+                    board.posts.extend(
                         postings
                             .into_iter()
                             .map(|p| parse::to_post(slug, &company, p)),
                     );
                 }
             }
+            batches.send(board).await?;
         }
         Ok(out)
     }

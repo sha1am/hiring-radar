@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState, type ReactNode } from 'react'
-import { dismissVisible, getBootstrap, getOutbox, getRadar, getStatus } from './api'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { dismissVisible, getBootstrap, getRadar } from './api'
 import { useEvents, useFilters, useView, type View } from './hooks'
 import type { Bootstrap, Card as CardT, OutboxPage, RadarPage, Status } from './types'
 import { Card, RadarRow } from './components/Card'
@@ -66,7 +66,7 @@ function Nav({
                 key={v}
                 onClick={() => go(v)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex items-center gap-1.5 whitespace-nowrap px-3 py-2.5 text-xs transition-colors ${
+                className={`relative flex items-center gap-1 whitespace-nowrap px-2 py-2.5 sm:gap-1.5 sm:px-3 text-xs transition-colors ${
                   active ? 'text-slate-100' : 'text-slate-500 hover:text-slate-300'
                 }`}
               >
@@ -99,6 +99,7 @@ function Nav({
 /// one you have should not require navigating.
 function Banner({ status, go }: { status: Status; go: (v: View) => void }) {
   if (status.level === 'ok') return null
+  const partial = status.level === 'warn' && status.sources.some((s) => s.enabled && s.notes.some((n) => !n.ok))
   const tone =
     status.level === 'error'
       ? 'bg-rose-500/10 text-rose-200 ring-rose-500/20'
@@ -114,7 +115,9 @@ function Banner({ status, go }: { status: Status; go: (v: View) => void }) {
           sources down it filled a phone screen before the board began. The
           Status tab has all of it, per source, which is where you go to act on
           it anyway. */}
-      <span className="line-clamp-2 flex-1">{status.message}</span>
+      <span className="line-clamp-2 flex-1">
+        {partial ? 'Some boards returned incomplete results.' : status.message}
+      </span>
       <span className="shrink-0 whitespace-nowrap opacity-60">Details →</span>
     </button>
   )
@@ -153,21 +156,30 @@ function RadarView({
   setFilters: ReturnType<typeof useFilters>[1]
   onChanged: () => void
 }) {
-  const boards = status.sources.filter((s) => s.enabled && ['greenhouse', 'lever'].includes(s.name))
-  const last = Math.max(0, ...boards.map((s) => s.fetched ? (s.last_run ?? 0) : 0))
-  const scanning = boards.some((s) => s.running)
-  const time = last ? new Date(last * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null
+  const boards = status.sources.filter((s) => s.enabled)
+  const last = Math.max(0, ...boards.map((s) => s.last_success ?? 0))
+  const scanning = boards.filter((s) => s.running)
+  const clock = (ts: number) => new Date(ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const label = (name: string) => name === 'linkedin_guest' ? 'LinkedIn Jobs'
+    : name === 'linkedin_voyager' ? 'LinkedIn Posts' : name[0].toUpperCase() + name.slice(1)
+
   return (
     <section className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h1 className="text-lg font-semibold tracking-tight text-slate-100">Job radar</h1>
         {boards.length > 0 && (
           <a href="#/status" className="flex items-center gap-2 text-xs text-slate-400 hover:text-sky-300">
-            <span className={`h-1.5 w-1.5 rounded-full ${scanning ? 'animate-pulse bg-sky-400' : last ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-            {scanning ? 'Checking job boards…' : time ? `Last board scan at ${time}` : 'Waiting for a board scan'}
+            <span className={`h-1.5 w-1.5 rounded-full ${scanning.length ? 'animate-pulse bg-sky-400' : last ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            {scanning.length ? `Checking ${scanning.map((s) => label(s.name)).join(', ')}…`
+              : last ? `Latest scan at ${clock(last)}` : 'Waiting for a board scan'}
           </a>
         )}
       </div>
+      {boards.filter((s) => s.rate_limited).map((s) => (
+        <a key={s.name} href="#/status" className="block text-xs text-amber-300/90 hover:underline">
+          {label(s.name)} rate limited · {s.next_run ? `Retry at ${clock(s.next_run)}` : 'Waiting to retry'}
+        </a>
+      ))}
       <FilterBar
         filters={filters}
         setFilters={setFilters}
@@ -188,9 +200,16 @@ function RadarView({
         }}
       />
 
-      {filters.hours === 1 && (
+      {filters.time === 'found' ? (
         <p className="text-xs leading-5 text-slate-400">
-          Only jobs with a source timestamp in the last hour. Date-only and undated jobs appear in wider windows.
+          First seen by Hiring Radar in this window. Jobs may have been posted earlier.
+        </p>
+      ) : filters.hours === 1 && (
+        <p className="text-xs leading-5 text-slate-400">
+          Only jobs with a source timestamp in the last hour.{' '}
+          <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, time: 'found' })}>
+            See jobs found in the last hour
+          </button>
         </p>
       )}
       {radar.items.length === 0 ? (
@@ -219,7 +238,7 @@ function RadarView({
       ) : (
         <ul className="-mx-3 divide-y divide-slate-900/70">
           {radar.items.map((c) => (
-            <RadarRow key={c.id} card={c} />
+            <RadarRow key={c.id} card={c} found={filters.time === 'found'} />
           ))}
         </ul>
       )}
@@ -322,74 +341,72 @@ function OutboxView({
 
 export default function App() {
   const [view, go] = useView()
-  // 24h until the server says otherwise; the first bootstrap corrects it.
+  // Open on the past day unless a bookmarked URL specifies a window.
   const [filters, setFilters] = useFilters(24)
   const [data, setData] = useState<Bootstrap | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
 
-  /// One request paints the whole dashboard. Four parallel ones would paint it
-  /// in four stages, each reflowing the page, and could disagree with each
-  /// other about what is in the outbox.
-  const loadAll = useCallback(async () => {
+  // Filters, the counters, and the list must describe the same snapshot.
+  // A slow response for an older window must never overwrite the current one.
+  const pending = useRef<AbortController | null>(null)
+  const loadedWindow = useRef('')
+  const refreshQueued = useRef(false)
+  const reload = useCallback(async (filterChange = false) => {
+    // Let an in-flight response finish on a busy board. A burst of crawl
+    // updates during a slow request needs only one more refresh.
+    if (pending.current && !filterChange) {
+      refreshQueued.current = true
+      return
+    }
+    const key = `${filters.time}/${filters.hours}`
+    const controller = new AbortController()
+    pending.current = controller
     try {
-      setData(await getBootstrap(filters))
-      setError(null)
-      setStale(false)
+      do {
+        refreshQueued.current = false
+        if (filterChange && loadedWindow.current === key) {
+          const radar = await getRadar(filters, controller.signal)
+          if (controller.signal.aborted) return
+          setData((old) => old && { ...old, radar })
+        } else {
+          const snapshot = await getBootstrap(filters, controller.signal)
+          if (controller.signal.aborted) return
+          loadedWindow.current = key
+          setData(snapshot)
+        }
+        setError(null)
+        setStale(false)
+        filterChange = false
+      } while (refreshQueued.current)
     } catch (e) {
-      // Keep showing the last good data — but say so. Silently rendering stale
-      // cards is worse than an empty screen when you are deciding whether to
-      // apply to something.
+      if (controller.signal.aborted) return
       setError(e instanceof Error ? e.message : 'unreachable')
       setStale(true)
-    }
-  }, [filters])
-
-  /// A filter change only needs the list, not the status panel and the outbox.
-  const loadRadar = useCallback(async () => {
-    try {
-      const r = await getRadar(filters)
-      setData((d) => (d ? { ...d, radar: r } : d))
-      setError(null)
-      setStale(false)
-    } catch (e) {
-      setError(e instanceof Error ? e.message : 'unreachable')
-      setStale(true)
-    }
-  }, [filters])
-
-  /// After an action, refresh everything that can have changed — dismissing a
-  /// card removes it from the queue, the outbox and the radar at once.
-  const reload = useCallback(async () => {
-    try {
-      const [s, o, r] = await Promise.all([getStatus(), getOutbox(), getRadar(filters)])
-      setData((d) => (d ? { ...d, status: s, outbox: o, radar: r } : d))
-    } catch {
-      // The action itself already reported its own failure.
+    } finally {
+      if (pending.current === controller) pending.current = null
     }
   }, [filters])
 
   useEffect(() => {
-    if (data) loadRadar()
-    else loadAll()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [filters])
+    void reload(true)
+    return () => pending.current?.abort()
+  }, [reload])
 
-  // Keep the sliding window current between crawls and when a phone resumes.
+  // A background tab can miss events. Refresh as soon as it becomes visible.
   useEffect(() => {
-    if (view !== 'radar') return
-    const refresh = () => { if (!document.hidden) void loadRadar() }
+    if (view === 'settings') return
+    const refresh = () => { if (!document.hidden && !pending.current) void reload() }
     const timer = window.setInterval(refresh, 60000)
     document.addEventListener('visibilitychange', refresh)
     return () => {
       window.clearInterval(timer)
       document.removeEventListener('visibilitychange', refresh)
     }
-  }, [view, loadRadar])
+  }, [view, reload])
 
   useEvents(() => {
-    if (view === 'settings') return // don't yank a form out from under an edit
-    loadAll()
+    if (view !== 'settings' && !document.hidden) void reload()
   })
 
   const shell = (children: ReactNode, level = 'info', counts: Partial<Record<View, number>> = {}) => (
@@ -437,7 +454,9 @@ export default function App() {
           Can’t reach the radar ({error}) — showing the last data received.
         </p>
       )}
-      {view !== 'status' && view !== 'settings' && <Banner status={data.status} go={go} />}
+      {view !== 'status' && view !== 'settings' && !(view === 'radar' && data.status.level === 'info') && (
+        <Banner status={data.status} go={go} />
+      )}
       {body}
     </>,
     data.status.level,

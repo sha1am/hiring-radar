@@ -90,7 +90,11 @@ impl JobSource for Greenhouse {
     fn is_enabled(&self, s: &Settings) -> bool {
         s.greenhouse_enabled
     }
-    async fn fetch(&self, s: &Settings) -> anyhow::Result<Fetched> {
+    async fn fetch(
+        &self,
+        s: &Settings,
+        batches: crate::sources::Batches,
+    ) -> anyhow::Result<Fetched> {
         let mut out = Fetched::default();
         if !self.is_enabled(s) {
             return Ok(out);
@@ -112,11 +116,7 @@ impl JobSource for Greenhouse {
             .buffer_unordered(3);
         while let Some((board, result)) = responses.next().await {
             match result {
-                Ok(r) => {
-                    out.scanned += r.scanned;
-                    out.posts.extend(r.posts);
-                    out.notes.extend(r.notes)
-                }
+                Ok(r) => batches.send(r).await?,
                 Err(why) => out.fail(format!("{board}: {why}")),
             }
         }

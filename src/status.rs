@@ -23,6 +23,7 @@ pub struct SourceStatus {
     /// "soon" to someone watching an empty screen.
     pub next_run: Option<i64>,
     pub running: bool,
+    pub rate_limited: bool,
     /// True once this source has completed its history-recording first crawl.
     pub bootstrapped: bool,
     /// Whole-source failure (network, etc.) from the last attempt.
@@ -81,6 +82,8 @@ impl SourceStatus {
     /// Reset the per-cycle counters at the top of a crawl.
     pub fn begin_cycle(&mut self) {
         self.running = true;
+        self.rate_limited = false;
+        self.next_run = None;
         self.fetched = 0;
         self.new_posts = 0;
         self.stored = 0;
@@ -175,6 +178,7 @@ impl Status {
                 e.not_hiring = 0;
                 e.below_floor = 0;
                 e.next_run = None;
+                e.rate_limited = false;
             }
             e.enabled = on;
         }
@@ -182,7 +186,9 @@ impl Status {
 
     /// Has any source finished a crawl yet?
     pub fn any_crawl_completed(&self) -> bool {
-        self.sources.values().any(|s| s.last_run.is_some())
+        self.sources
+            .values()
+            .any(|s| s.enabled && s.last_run.is_some())
     }
 
     pub fn any_enabled(&self) -> bool {
@@ -231,10 +237,12 @@ pub fn diagnosis(st: &Status, floor: f64, rows_in_window: i64) -> (Level, String
             "No sources are switched on. Enable one in Settings → Sources.".into(),
         );
     }
-    if !st.any_crawl_completed() {
+    if !st.any_crawl_completed()
+        || (st.total_fetched() == 0 && st.sources.values().any(|s| s.enabled && s.running))
+    {
         return (
             Level::Info,
-            "First crawl is still running. Entries appear as soon as it finishes.".into(),
+            "First crawl in progress. Matches appear as each board finishes.".into(),
         );
     }
 
@@ -275,6 +283,17 @@ pub fn diagnosis(st: &Status, floor: f64, rows_in_window: i64) -> (Level, String
         );
     }
 
+    // On a restart the database may already hold matching jobs, even if
+    // every listing in the latest scan was known.
+    if rows_in_window > 0 {
+        return (Level::Ok, format!("{rows_in_window} jobs in this window."));
+    }
+    if st.total_fetched() == 0 && st.sources.values().any(|s| s.enabled && s.rate_limited) {
+        return (
+            Level::Info,
+            "A source is rate limited. See Status for its next attempt.".into(),
+        );
+    }
     if st.total_fetched() == 0 {
         return (
             Level::Warn,
@@ -297,6 +316,12 @@ pub fn diagnosis(st: &Status, floor: f64, rows_in_window: i64) -> (Level, String
         );
     }
 
+    if st.total_stored() == 0 && st.sources.values().all(|s| s.total_below_floor == 0) {
+        return (
+            Level::Info,
+            "No new matches in this window. Try a wider time range.".into(),
+        );
+    }
     if st.total_stored() == 0 {
         let best = st.best_score();
         return (
@@ -313,25 +338,9 @@ pub fn diagnosis(st: &Status, floor: f64, rows_in_window: i64) -> (Level, String
         );
     }
 
-    if rows_in_window == 0 {
-        return (
-            Level::Info,
-            format!(
-                "{} postings are stored, but none of them were posted inside this \
-                 window. Widen the window above.",
-                st.total_stored()
-            ),
-        );
-    }
-
     (
-        Level::Ok,
-        format!(
-            "Watching {} source(s). {} postings crawled, {} kept.",
-            st.sources.values().filter(|s| s.enabled).count(),
-            st.total_fetched(),
-            st.total_stored()
-        ),
+        Level::Info,
+        "No matches in this window. Try a wider time range.".into(),
     )
 }
 
@@ -410,6 +419,17 @@ mod tests {
         assert_eq!(lvl, Level::Error);
         assert!(msg.contains("404"), "{msg}");
         assert!(msg.contains("token"), "{msg}");
+    }
+
+    #[test]
+    fn a_restart_with_existing_matches_never_recommends_lowering_the_floor() {
+        let mut s = Status::new();
+        let mut g = src(true);
+        g.last_run = Some(now());
+        g.total_fetched = 200;
+        g.total_below_floor = 1;
+        s.sources.insert("greenhouse".into(), g);
+        assert_eq!(diagnosis(&s, 55.0, 5).0, Level::Ok);
     }
 
     #[test]

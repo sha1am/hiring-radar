@@ -256,7 +256,7 @@ impl Config {
         }
 
         if cfg.email.smtp_password.is_none() {
-            tracing::warn!("SMTP_PASSWORD unset — email alerts and application sends will fail");
+            tracing::info!("Email delivery is inactive (SMTP_PASSWORD unset)");
         }
         Ok(cfg)
     }

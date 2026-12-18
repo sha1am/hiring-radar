@@ -5,11 +5,17 @@ your titles, locations, technology list and optional résumé. Open **Radar** to
 see recent matches. Use **Apply** to open the employer's form or listing.
 You decide whether to submit an application.
 
-**1h** shows only jobs with a source timestamp in the last hour. For Greenhouse
+**Posted → 1h** shows only jobs with a source timestamp in the last hour. For Greenhouse
 this is the first publication time, for Lever it is the creation time, and for
 LinkedIn posts it is the post time. A later edit does not reset the clock.
 Wider windows include date-only listings and show “Seen” for unknown dates.
 Those jobs do not trigger first-hour alerts.
+
+Use **Found → 1h** to see everything the crawler first picked up in the past
+hour, including Workday and LinkedIn listings that only supply a date. An older
+posting can appear here when its board is first scanned. The row shows the
+source date alongside the discovery time. Open **Job details** for an available
+summary or excerpt. The selected time range and filters are bookmarkable.
 
 ### Phone alerts
 
@@ -141,7 +147,18 @@ after 15 idle minutes, and [GitHub schedules](https://docs.github.com/en/actions
 can run late or be disabled after 60 days of inactivity on a public repository.
 While awake, the hosted configuration polls Greenhouse and Lever about every
 three minutes plus crawl time and up to 30 seconds of jitter. Workday runs on
-a 30-minute interval. See **Status** for actual timings and source errors.
+a 30-minute interval. Completed employer boards appear while slower boards are
+still scanning. Workday retries a temporary page failure once and prioritizes
+target roles and locations for its eight description requests per employer.
+
+LinkedIn guest search rotates through one query every ten minutes plus jitter.
+After HTTP 429 it waits 15, 30, then 60 minutes for consecutive limits, or
+longer if the server requests it. The schedule is saved in SQLite. See
+**Status** for retry times and incomplete scans.
+
+Run `cargo build --locked` and `python3 scripts/check-crawl.py` for the offline
+crawler check. It exercises partial results, a real request timeout, retry
+limits across restarts and both time filters using local fixtures.
 
 To run the offline alert integration test, use `cargo build --locked` followed
 by `python3 scripts/check-fresh-alerts.py`. It uses a temporary database and

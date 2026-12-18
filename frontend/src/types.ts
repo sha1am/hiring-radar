@@ -123,6 +123,8 @@ export interface Source {
   enabled: boolean
   running: boolean
   last_run: number | null
+  last_success: number | null
+  rate_limited: boolean
   next_run: number | null
   last_error: string | null
   notes: Note[]
@@ -244,6 +246,7 @@ export interface Settings {
 
 /** What the radar list is filtered by. Mirrored into the URL hash. */
 export interface Filters {
+  time: 'posted' | 'found'
   hours: number
   q: string
   source: string
@@ -263,6 +266,7 @@ export interface Filters {
 
 export const emptyFilters = (hours: number): Filters => ({
   hours,
+  time: 'posted',
   q: '',
   source: '',
   status: '',

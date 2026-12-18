@@ -88,6 +88,21 @@ struct DetailEnvelope {
     job_posting_info: Option<Detail>,
 }
 
+enum PageError {
+    Transient(String),
+    Stop(String),
+}
+
+impl PageError {
+    fn transport(error: reqwest::Error) -> Self {
+        if error.is_timeout() || error.is_connect() || error.is_body() {
+            Self::Transient(brief(&error))
+        } else {
+            Self::Stop(format!("unreadable response — {}", brief(&error)))
+        }
+    }
+}
+
 pub struct Client {
     http: reqwest::Client,
     /// Overridable so pagination and parsing can be exercised against a fixture
@@ -121,8 +136,24 @@ impl Client {
         }
     }
 
-    /// One page of postings.
+    /// This POST only reads a page. Retry the same offset once for a
+    /// transient failure, never for malformed data, a 4xx, or Retry-After.
     pub async fn page(&self, t: &Target, offset: usize) -> Result<JobsPage, String> {
+        let result = match self.page_once(t, offset).await {
+            Err(PageError::Transient(why)) => {
+                tracing::debug!(target = %t.label(), offset, why, "retrying Workday page");
+                tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                self.page_once(t, offset).await
+            }
+            other => other,
+        };
+        result.map_err(|e| match e {
+            PageError::Transient(why) => format!("{why} after one retry"),
+            PageError::Stop(why) => why,
+        })
+    }
+
+    async fn page_once(&self, t: &Target, offset: usize) -> Result<JobsPage, PageError> {
         let url = format!("{}/jobs", self.api_root(t));
         let body = serde_json::json!({
             "appliedFacets": {},
@@ -147,7 +178,7 @@ impl Client {
             .json(&body)
             .send()
             .await
-            .map_err(|e| format!("unreachable — {}", brief(&e)))?;
+            .map_err(PageError::transport)?;
 
         let status = resp.status();
         if !status.is_success() {
@@ -159,7 +190,7 @@ impl Client {
             if code == 422 && offset > 0 {
                 return Ok(JobsPage::default());
             }
-            return Err(match code {
+            let why = match code {
                 404 => "HTTP 404 — no such tenant or site; check the careers URL".to_string(),
                 403 => {
                     "HTTP 403 — the tenant is refusing this client; it may be geo- or bot-blocked"
@@ -169,24 +200,23 @@ impl Client {
                     "HTTP 422 — the tenant rejected the query shape on the first page".to_string()
                 }
                 _ => format!("HTTP {code}{}", status_hint(code)),
-            });
+            };
+            return Err(
+                if matches!(code, 500 | 502 | 503 | 504)
+                    && !resp.headers().contains_key(reqwest::header::RETRY_AFTER)
+                {
+                    PageError::Transient(why)
+                } else {
+                    PageError::Stop(why)
+                },
+            );
         }
 
-        resp.json::<JobsPage>().await.map_err(|e| {
-            let msg = e.to_string();
-            // A body that never finished arriving is a timeout, not a parse
-            // error, and calling it "unreadable response" sent people looking
-            // for a schema change that was never there.
-            if msg.contains("timed out") || msg.contains("operation timed out") {
-                "timed out reading the response — the board is large or slow".to_string()
-            } else {
-                format!("unreadable response — {}", brief(&e))
-            }
-        })
+        resp.json::<JobsPage>().await.map_err(PageError::transport)
     }
 
     /// One posting's description. Costs a request, so callers ration it.
-    pub async fn detail(&self, t: &Target, external_path: &str) -> Result<Detail, String> {
+    pub async fn detail(&self, t: &Target, external_path: &str) -> Result<Detail, reqwest::Error> {
         let url = format!(
             "{}{}",
             self.api_root(t),
@@ -204,18 +234,9 @@ impl Client {
             .header("accept-language", "en-US")
             .header("user-agent", BROWSER_UA)
             .send()
-            .await
-            .map_err(|e| format!("unreachable — {}", brief(&e)))?;
-
-        if !resp.status().is_success() {
-            let code = resp.status().as_u16();
-            return Err(format!("HTTP {code}{}", status_hint(code)));
-        }
-
-        let env: DetailEnvelope = resp
-            .json()
-            .await
-            .map_err(|e| format!("unreadable response — {}", brief(&e)))?;
+            .await?
+            .error_for_status()?;
+        let env: DetailEnvelope = resp.json().await?;
         Ok(env.job_posting_info.unwrap_or_default())
     }
 }

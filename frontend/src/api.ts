@@ -32,6 +32,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export function toQuery(f: Filters): string {
   const p = new URLSearchParams()
   p.set('hours', String(f.hours))
+  if (f.time === 'found') p.set('time', f.time)
   if (f.q) p.set('q', f.q)
   if (f.source) p.set('source', f.source)
   if (f.status) p.set('status', f.status)
@@ -48,8 +49,8 @@ export function toQuery(f: Filters): string {
   return p.toString()
 }
 
-export const getBootstrap = (f: Filters) => req<Bootstrap>(`/api/bootstrap?${toQuery(f)}`)
-export const getRadar = (f: Filters) => req<RadarPage>(`/api/radar?${toQuery(f)}`)
+export const getBootstrap = (f: Filters, signal?: AbortSignal) => req<Bootstrap>(`/api/bootstrap?${toQuery(f)}`, { signal })
+export const getRadar = (f: Filters, signal?: AbortSignal) => req<RadarPage>(`/api/radar?${toQuery(f)}`, { signal })
 export const getStatus = () => req<Status>('/api/status')
 export const getOutbox = () => req<OutboxPage>('/api/outbox')
 export const getSettings = () => req<Settings>('/api/settings')

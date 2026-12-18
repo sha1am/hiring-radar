@@ -87,7 +87,11 @@ impl JobSource for Voyager {
         s.voyager_enabled && self.cfg.li_at.is_some()
     }
 
-    async fn fetch(&self, live: &Settings) -> anyhow::Result<Fetched> {
+    async fn fetch(
+        &self,
+        live: &Settings,
+        _batches: crate::sources::Batches,
+    ) -> anyhow::Result<Fetched> {
         let mut out = Fetched::default();
         if !live.voyager_enabled {
             return Ok(out);

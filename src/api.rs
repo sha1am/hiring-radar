@@ -405,6 +405,8 @@ pub struct SourceDto {
     pub enabled: bool,
     pub running: bool,
     pub last_run: Option<i64>,
+    pub last_success: Option<i64>,
+    pub rate_limited: bool,
     pub next_run: Option<i64>,
     pub last_error: Option<String>,
     pub notes: Vec<NoteDto>,
@@ -512,16 +514,16 @@ async fn bootstrap(
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let live = st.settings().await;
-    let hours = window_hours(&q, &live);
+    let window = radar_window(&q, &live);
     Json(Bootstrap {
-        status: status_dto(&st, hours).await,
+        status: status_dto(&st, window).await,
         queue: db::active(&st.pool)
             .await
             .unwrap_or_default()
             .iter()
             .map(CardDto::from)
             .collect(),
-        radar: radar_page(&st, hours, &q).await,
+        radar: radar_page(&st, window, &q).await,
         outbox: outbox_page(&st, &live).await,
     })
 }
@@ -531,8 +533,8 @@ async fn radar(
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let live = st.settings().await;
-    let hours = window_hours(&q, &live);
-    Json(radar_page(&st, hours, &q).await)
+    let window = radar_window(&q, &live);
+    Json(radar_page(&st, window, &q).await)
 }
 
 async fn queue(State(st): State<AppState>) -> impl IntoResponse {
@@ -550,9 +552,12 @@ async fn outbox(State(st): State<AppState>) -> impl IntoResponse {
     Json(outbox_page(&st, &live).await)
 }
 
-async fn status(State(st): State<AppState>) -> impl IntoResponse {
-    let hours = st.settings().await.radar_hours;
-    Json(status_dto(&st, hours).await)
+async fn status(
+    State(st): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> impl IntoResponse {
+    let window = radar_window(&q, st.settings().await.as_ref());
+    Json(status_dto(&st, window).await)
 }
 
 async fn get_settings(State(st): State<AppState>) -> impl IntoResponse {
@@ -680,15 +685,11 @@ async fn dismiss_visible(
     Query(q): Query<HashMap<String, String>>,
 ) -> impl IntoResponse {
     let live = st.settings().await;
-    let hours = window_hours(&q, &live);
+    let window = radar_window(&q, &live);
     let filter = filter_from(&q);
-    let limit = q
-        .get("limit")
-        .and_then(|l| l.trim().parse::<i64>().ok())
-        .unwrap_or(1000)
-        .clamp(1, 5000);
+    let limit = radar_limit(&q);
 
-    match db::dismiss_filtered(&st.pool, hours * 3600, &filter, limit).await {
+    match db::dismiss_filtered(&st.pool, window, &filter, limit).await {
         Ok(n) => {
             if n > 0 {
                 tracing::info!(dismissed = n, "board cleared from the dashboard");
@@ -749,6 +750,20 @@ fn window_hours(q: &HashMap<String, String>, live: &Settings) -> i64 {
         .unwrap_or(live.radar_hours)
 }
 
+fn radar_limit(q: &HashMap<String, String>) -> i64 {
+    q.get("limit")
+        .and_then(|l| l.trim().parse::<i64>().ok())
+        .unwrap_or(200)
+        .clamp(1, 1000)
+}
+
+fn radar_window(q: &HashMap<String, String>, live: &Settings) -> db::RadarWindow {
+    db::RadarWindow::new(
+        window_hours(q, live),
+        q.get("time").is_some_and(|t| t == "found"),
+    )
+}
+
 fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
     let get = |k: &str| q.get(k).map(|s| s.trim().to_string()).unwrap_or_default();
     // Multi-select facts arrive as one comma string, the same shape as tags.
@@ -787,14 +802,13 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
     }
 }
 
-async fn radar_page(st: &AppState, hours: i64, q: &HashMap<String, String>) -> RadarPage {
-    let window = hours * 3600;
+async fn radar_page(
+    st: &AppState,
+    window: db::RadarWindow,
+    q: &HashMap<String, String>,
+) -> RadarPage {
     let filter = filter_from(q);
-    let limit = q
-        .get("limit")
-        .and_then(|l| l.trim().parse::<i64>().ok())
-        .unwrap_or(200)
-        .clamp(1, 1000);
+    let limit = radar_limit(q);
 
     let items = db::recent_filtered(&st.pool, window, &filter, limit)
         .await
@@ -806,7 +820,7 @@ async fn radar_page(st: &AppState, hours: i64, q: &HashMap<String, String>) -> R
     RadarPage {
         items: items.iter().map(CardDto::from).collect(),
         sort: filter.sort.as_str().to_string(),
-        window_hours: hours,
+        window_hours: window.hours,
         total_in_window,
         // radar_facets returns the distinct values present in the window, with
         // no counts — a count per source would be another scan per facet, and
@@ -863,7 +877,7 @@ async fn radar_page(st: &AppState, hours: i64, q: &HashMap<String, String>) -> R
     }
 }
 
-async fn fact_facets(st: &AppState, column: &str, window: i64) -> Vec<Facet> {
+async fn fact_facets(st: &AppState, column: &str, window: db::RadarWindow) -> Vec<Facet> {
     db::fact_facets(&st.pool, column, window)
         .await
         .unwrap_or_default()
@@ -891,10 +905,10 @@ async fn outbox_page(st: &AppState, live: &Settings) -> OutboxPage {
     }
 }
 
-async fn status_dto(st: &AppState, hours: i64) -> StatusDto {
+async fn status_dto(st: &AppState, window: db::RadarWindow) -> StatusDto {
     let live = st.settings().await;
     let snap = st.status_snapshot().await;
-    let rows_in_window = db::recent_count(&st.pool, hours * 3600).await.unwrap_or(0);
+    let rows_in_window = db::recent_count(&st.pool, window).await.unwrap_or(0);
     let (level, message) = crate::status::diagnosis(&snap, live.score_floor, rows_in_window);
 
     StatusDto {
@@ -915,6 +929,8 @@ async fn status_dto(st: &AppState, hours: i64) -> StatusDto {
                 enabled: s.enabled,
                 running: s.running,
                 last_run: s.last_run,
+                last_success: s.last_success,
+                rate_limited: s.rate_limited,
                 next_run: s.next_run,
                 last_error: s.last_error.clone(),
                 notes: s
@@ -939,7 +955,7 @@ async fn status_dto(st: &AppState, hours: i64) -> StatusDto {
             })
             .collect(),
         rows_in_window,
-        window_hours: hours,
+        window_hours: window.hours,
         outbox_count: db::outbox_count(&st.pool, live.outbox_min)
             .await
             .unwrap_or(0),

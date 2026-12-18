@@ -1,6 +1,6 @@
 //! The Workday crawl strategy.
 
-use super::client::{Client, PAGE_SIZE};
+use super::client::{Client, Posting, PAGE_SIZE};
 use super::parse;
 use super::target::{self, Target};
 use crate::model::RawPost;
@@ -47,7 +47,11 @@ impl JobSource for Workday {
         s.workday_enabled
     }
 
-    async fn fetch(&self, s: &Settings) -> anyhow::Result<Fetched> {
+    async fn fetch(
+        &self,
+        s: &Settings,
+        batches: crate::sources::Batches,
+    ) -> anyhow::Result<Fetched> {
         let mut out = Fetched::default();
         if !s.workday_enabled {
             return Ok(out);
@@ -65,31 +69,26 @@ impl JobSource for Workday {
         }
 
         let now = crate::model::now();
-        let cutoff = now - s.workday_lookback_days.max(1) * 86_400;
 
         let seen = crate::db::seen_keys(&self.pool, parse::SOURCE).await?;
         // Parallelize across companies. Keep requests within a site sequential.
-        let tenants = entries.len();
-        let mut batches = stream::iter(entries)
+        let mut responses = stream::iter(entries)
             .map(|entry| {
                 let seen = &seen;
                 async move {
                     let mut batch = Fetched::default();
                     match target::parse(&entry) {
-                        Ok(t) => self.crawl_target(&t, cutoff, now, seen, &mut batch).await,
+                        Ok(t) => self.crawl_target(&t, s, now, seen, &mut batch).await,
                         Err(why) => batch.fail(format!("{entry}: {why}")),
                     }
                     batch
                 }
             })
             .buffer_unordered(4);
-        while let Some(batch) = batches.next().await {
-            out.scanned += batch.scanned;
-            out.posts.extend(batch.posts);
-            out.notes.extend(batch.notes);
+        while let Some(batch) = responses.next().await {
+            batches.send(batch).await?;
         }
 
-        tracing::info!(found = out.posts.len(), tenants, "workday crawl");
         Ok(out)
     }
 }
@@ -98,95 +97,145 @@ impl Workday {
     async fn crawl_target(
         &self,
         t: &Target,
-        cutoff: i64,
+        settings: &Settings,
         now: i64,
         seen: &HashSet<String>,
         out: &mut Fetched,
     ) {
+        let days = settings.workday_lookback_days.max(1);
+        let cutoff = now - days * 86_400;
         let company = parse::company_for(t);
-        let mut fresh: Vec<RawPost> = Vec::new();
-        let mut seen_total = 0usize;
-        let mut pages = 0usize;
-        let mut budget = DETAIL_BUDGET;
-        let mut truncated = true;
+        let mut pending = Vec::new();
+        let mut ids = HashSet::new();
+        let mut pages = 0;
+        let mut truncated = false;
 
-        'pages: for page in 0..MAX_PAGES {
-            pages = page + 1;
+        for page in 0..MAX_PAGES {
+            if page > 0 {
+                tokio::time::sleep(std::time::Duration::from_millis(PAGE_DELAY_MS)).await;
+            }
             let batch = match self.client.page(t, page * PAGE_SIZE).await {
                 Ok(p) => p,
                 Err(why) => {
-                    tracing::warn!(target = %t.label(), why, page, "workday page failed");
-                    out.fail(format!("{}: {why}", t.label()));
-                    out.posts.extend(fresh);
-                    return;
+                    tracing::warn!(target = %t.label(), why, page = page + 1, scanned = out.scanned, "Workday scan incomplete");
+                    out.fail(format!(
+                        "{} · page {} · {why}. Scanned {} listings before the interruption.",
+                        t.label(),
+                        page + 1,
+                        out.scanned
+                    ));
+                    break;
                 }
             };
-
-            let short = batch.job_postings.len() < PAGE_SIZE;
-            seen_total += batch.job_postings.len();
+            pages += 1;
             out.scanned += batch.job_postings.len();
-
+            let short = batch.job_postings.len() < PAGE_SIZE;
             for p in batch.job_postings {
-                // Cheap pass first: the display string is free, the description
-                // is a request. Anything outside the window never costs one.
+                let Some(path) = p
+                    .external_path
+                    .as_ref()
+                    .filter(|path| !path.trim().is_empty())
+                else {
+                    continue;
+                };
+                if p.title
+                    .as_deref()
+                    .is_none_or(|title| title.trim().is_empty())
+                {
+                    continue;
+                }
                 let when = p
                     .posted_on
                     .as_deref()
                     .and_then(|d| parse::posted_at(d, now));
-                if when.is_some_and(|w| w < cutoff) {
+                if when.is_some_and(|time| time < cutoff) {
                     continue;
                 }
-
-                // No path means nothing to fetch and nothing to link to; the
-                // parser drops these, so don't spend a request on one first.
-                let Some(path) = p.external_path.clone() else {
-                    continue;
-                };
-                let req = p.bullet_fields.first().unwrap_or(&path);
-                let id = format!("{}:{req}", t.tenant);
-                if seen.contains(&RawPost::key(parse::SOURCE, &id)) {
-                    continue;
-                }
-                let detail = if budget > 0 {
-                    match self.client.detail(t, &path).await {
-                        Ok(d) => {
-                            budget -= 1;
-                            Some(d)
-                        }
-                        Err(why) => {
-                            // One unreadable job is not a broken tenant; keep the
-                            // card, lose the description.
-                            tracing::debug!(target = %t.label(), why, "workday detail failed");
-                            budget -= 1;
-                            None
-                        }
-                    }
-                } else {
-                    None
-                };
-
-                if let Some(post) = parse::to_post(t, &company, p, detail, now) {
-                    fresh.push(post);
+                let req = p
+                    .bullet_fields
+                    .first()
+                    .filter(|id| !id.is_empty())
+                    .unwrap_or(path);
+                let key = RawPost::key(parse::SOURCE, &format!("{}:{req}", t.tenant));
+                if !seen.contains(&key) && ids.insert(key) {
+                    pending.push((p, when));
                 }
             }
-
-            // `total` is 0 from page two onward, so it cannot end this loop. A
-            // short page is the only honest signal that there is no more.
+            // The reported total can collapse to zero on page two.
             if short {
-                truncated = false;
-                break 'pages;
+                break;
             }
-            tokio::time::sleep(std::time::Duration::from_millis(PAGE_DELAY_MS)).await;
+            truncated = pages == MAX_PAGES;
         }
 
-        out.ok(format!(
-            "{}: {} unseen in last {}d of {seen_total} listed ({pages} page{}{})",
-            t.label(),
-            fresh.len(),
-            (crate::model::now() - cutoff) / 86_400,
-            if pages == 1 { "" } else { "s" },
-            if truncated { ", page limit hit" } else { "" },
-        ));
-        out.posts.extend(fresh);
+        // Spend the limited detail requests on relevant jobs across all pages.
+        // Keep the other cards too. After a page failure don't hit the same
+        // host again for descriptions in this cycle.
+        pending.sort_by_cached_key(|(p, when)| {
+            std::cmp::Reverse((detail_priority(p, settings), *when))
+        });
+        let mut budget = if out.notes.is_empty() {
+            DETAIL_BUDGET
+        } else {
+            0
+        };
+        for (p, _) in pending {
+            let mut detail = None;
+            if budget > 0 {
+                budget -= 1;
+                let path = p.external_path.as_deref().expect("validated above");
+                match self.client.detail(t, path).await {
+                    Ok(d) => detail = Some(d),
+                    Err(error) => {
+                        if error.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
+                            budget = 0;
+                            out.fail(format!(
+                                "{} · HTTP 429 on descriptions. Showing available listings.",
+                                t.label()
+                            ));
+                        }
+                        tracing::debug!(target = %t.label(), %error, "workday detail failed");
+                    }
+                }
+            }
+            if let Some(post) = parse::to_post(t, &company, p, detail, now) {
+                if post.posted_at.is_none_or(|time| time >= cutoff) {
+                    out.posts.push(post);
+                }
+            }
+        }
+        if out.notes.is_empty() {
+            out.ok(format!(
+                "{}: {} unseen in last {days}d of {} listed ({pages} page{}{})",
+                t.label(),
+                out.posts.len(),
+                out.scanned,
+                if pages == 1 { "" } else { "s" },
+                if truncated { ", page limit hit" } else { "" },
+            ));
+        }
     }
+}
+
+fn detail_priority(p: &Posting, settings: &Settings) -> (bool, bool, bool) {
+    let title = p.title.as_deref().unwrap_or_default().to_lowercase();
+    let target = settings
+        .titles
+        .iter()
+        .any(|wanted| crate::text::contains_word(&title, &wanted.to_lowercase()));
+    let location = p
+        .locations_text
+        .as_deref()
+        .unwrap_or_default()
+        .to_lowercase();
+    let place = crate::geo::lookup(&location);
+    let nearby = settings.location_policy != "off"
+        && ((settings.remote_ok && crate::geo::is_remote(&location))
+            || settings.locations.iter().any(|wanted| {
+                place
+                    .zip(crate::geo::canonical(wanted))
+                    .is_some_and(|(a, b)| crate::geo::satisfies(a, b))
+                    || crate::text::contains_word(&location, &wanted.to_lowercase())
+            }));
+    (target, nearby, crate::enrich::engineering_title(&title))
 }

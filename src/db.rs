@@ -42,6 +42,7 @@ const SCHEMA: &[&str] = &[
     // The radar view filters on effective post time across every status.
     "CREATE INDEX IF NOT EXISTS idx_candidates_seen_at
        ON candidates(COALESCE(posted_at, detected_at) DESC)",
+    "CREATE INDEX IF NOT EXISTS idx_candidates_detected ON candidates(detected_at DESC, id DESC)",
     // Notification log — the source of truth for the rolling budget + exactly-once.
     "CREATE TABLE IF NOT EXISTS notifications (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -58,6 +59,13 @@ const SCHEMA: &[&str] = &[
         source TEXT NOT NULL,
         first_seen INTEGER NOT NULL,
         backfilled INTEGER NOT NULL DEFAULT 0
+    )",
+    // Persist guest search rotation and rate limits alongside the seen set.
+    "CREATE TABLE IF NOT EXISTS linkedin_guest_schedule (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        next_query INTEGER NOT NULL,
+        strikes INTEGER NOT NULL,
+        retry_at INTEGER NOT NULL
     )",
     // Runtime settings: one row, JSON. config.toml is read-only in the
     // container, so this is where live edits land.
@@ -519,8 +527,11 @@ impl Sort {
     /// same score (or the same timestamp, which is common — a board publishes a
     /// dozen listings in the same second) come back in whatever order SQLite
     /// felt like, and shuffle between refreshes under someone's cursor.
-    fn clause(&self) -> &'static str {
+    fn clause(&self, found: bool) -> &'static str {
         match self {
+            Sort::Newest if found => "detected_at DESC, posted_at DESC, id DESC",
+            Sort::Oldest if found => "detected_at ASC, posted_at ASC, id ASC",
+            Sort::Score if found => "score DESC, detected_at DESC, id DESC",
             Sort::Newest => {
                 "posted_at / 86400 DESC,
                 source IN ('workday','linkedin_guest') ASC, posted_at DESC,
@@ -532,14 +543,32 @@ impl Sort {
     }
 }
 
-/// The shortest window is for jobs with an actual time. A new observation
-/// or a date supplied without a time is insufficient evidence of freshness.
-/// All list, facet and alert queries share this predicate and bind a cutoff.
-fn radar_window(seconds: i64) -> &'static str {
-    if seconds <= 3600 {
-        "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','linkedin_voyager')"
-    } else {
-        "COALESCE(posted_at, detected_at) > ? AND (posted_at IS NULL OR posted_at <= unixepoch())"
+/// One cutoff for the list, counts, facets and bulk actions. Discovery
+/// time and publication time answer different questions on date-only boards.
+#[derive(Clone, Copy)]
+pub struct RadarWindow {
+    pub hours: i64,
+    pub found: bool,
+    cutoff: i64,
+}
+
+impl RadarWindow {
+    pub fn new(hours: i64, found: bool) -> Self {
+        Self {
+            hours,
+            found,
+            cutoff: now() - hours * 3600,
+        }
+    }
+
+    fn predicate(self) -> &'static str {
+        if self.found {
+            "detected_at > ? AND detected_at <= unixepoch() AND (posted_at IS NULL OR posted_at <= unixepoch())"
+        } else if self.hours == 1 {
+            "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','linkedin_voyager')"
+        } else {
+            "COALESCE(posted_at, detected_at) > ? AND (posted_at IS NULL OR posted_at <= unixepoch())"
+        }
     }
 }
 
@@ -548,7 +577,7 @@ pub async fn fresh_matches(pool: &SqlitePool, floor: f64) -> anyhow::Result<Vec<
     Ok(sqlx::query_as::<_, Candidate>(&format!(
         "SELECT * FROM candidates WHERE {} AND status='scored' AND expires_at>unixepoch()
          AND (instant=1 OR score>=?) ORDER BY posted_at DESC, score DESC, id DESC",
-        radar_window(3600)
+        RadarWindow::new(1, false).predicate()
     ))
     .bind(now() - 3600)
     .bind(floor)
@@ -559,12 +588,12 @@ pub async fn fresh_matches(pool: &SqlitePool, floor: f64) -> anyhow::Result<Vec<
 /// The window, narrowed by whatever the dashboard controls are set to.
 pub async fn recent_filtered(
     pool: &SqlitePool,
-    window_secs: i64,
+    range: RadarWindow,
     f: &RadarFilter,
     limit: i64,
 ) -> anyhow::Result<Vec<Candidate>> {
-    let cutoff = now() - window_secs;
-    let window = radar_window(window_secs);
+    let cutoff = range.cutoff;
+    let window = range.predicate();
     let like = format!("%{}%", f.q.to_lowercase());
 
     // The tag clause is the one part that cannot be a fixed string: it is an OR
@@ -633,7 +662,7 @@ pub async fn recent_filtered(
          {tag_clause}{role_clause}{level_clause}{mode_clause}{region_clause}{verdict_clause}{years_clause}
          ORDER BY {order}
          LIMIT ?",
-        order = f.sort.clause()
+        order = f.sort.clause(range.found)
     );
 
     let mut query = sqlx::query_as::<_, Candidate>(&sql)
@@ -680,9 +709,12 @@ pub async fn recent_filtered(
 /// Every tech tag present in the window, with how many posts carry it, most
 /// common first. The chips are built from this so they only ever offer
 /// something that can return a result.
-pub async fn tag_facets(pool: &SqlitePool, window_secs: i64) -> anyhow::Result<Vec<(String, i64)>> {
-    let cutoff = now() - window_secs;
-    let window = radar_window(window_secs);
+pub async fn tag_facets(
+    pool: &SqlitePool,
+    range: RadarWindow,
+) -> anyhow::Result<Vec<(String, i64)>> {
+    let cutoff = range.cutoff;
+    let window = range.predicate();
     let rows: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT tags FROM candidates
          WHERE {window} AND tags IS NOT NULL AND tags != ''"
@@ -708,10 +740,10 @@ pub async fn tag_facets(pool: &SqlitePool, window_secs: i64) -> anyhow::Result<V
 /// filter dropdowns offer only choices that can return something.
 pub async fn radar_facets(
     pool: &SqlitePool,
-    window_secs: i64,
+    range: RadarWindow,
 ) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    let cutoff = now() - window_secs;
-    let window = radar_window(window_secs);
+    let cutoff = range.cutoff;
+    let window = range.predicate();
     let sources: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT DISTINCT source FROM candidates
          WHERE {window} ORDER BY source"
@@ -733,12 +765,12 @@ pub async fn radar_facets(
 }
 
 /// How many rows the radar is holding, for the dashboard counter.
-pub async fn recent_count(pool: &SqlitePool, window_secs: i64) -> anyhow::Result<i64> {
+pub async fn recent_count(pool: &SqlitePool, range: RadarWindow) -> anyhow::Result<i64> {
     let (n,): (i64,) = sqlx::query_as(&format!(
         "SELECT COUNT(*) FROM candidates WHERE {}",
-        radar_window(window_secs)
+        range.predicate()
     ))
-    .bind(now() - window_secs)
+    .bind(range.cutoff)
     .fetch_one(pool)
     .await?;
     Ok(n)
@@ -818,11 +850,11 @@ pub async fn purge_outside_locations(
 /// dismiss about them, and re-stamping them would rewrite their history.
 pub async fn dismiss_filtered(
     pool: &SqlitePool,
-    window_secs: i64,
+    range: RadarWindow,
     f: &RadarFilter,
     limit: i64,
 ) -> anyhow::Result<u64> {
-    let rows = recent_filtered(pool, window_secs, f, limit).await?;
+    let rows = recent_filtered(pool, range, f, limit).await?;
     let ids: Vec<i64> = rows
         .iter()
         .filter(|c| !matches!(c.status.as_str(), "sent" | "applied" | "dismissed"))
@@ -1144,7 +1176,7 @@ pub async fn unenriched_count(pool: &SqlitePool) -> anyhow::Result<i64> {
 pub async fn fact_facets(
     pool: &SqlitePool,
     column: &str,
-    window_secs: i64,
+    range: RadarWindow,
 ) -> anyhow::Result<Vec<(String, i64)>> {
     const ALLOWED: &[&str] = &[
         "role",
@@ -1157,8 +1189,8 @@ pub async fn fact_facets(
     if !ALLOWED.contains(&column) {
         anyhow::bail!("not a facetable column: {column}");
     }
-    let cutoff = now() - window_secs;
-    let window = radar_window(window_secs);
+    let cutoff = range.cutoff;
+    let window = range.predicate();
     let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
         "SELECT {column}, COUNT(*) FROM candidates
          WHERE {window} AND {column} IS NOT NULL AND {column} != ''
@@ -1211,11 +1243,11 @@ pub async fn backfill_regions(pool: &SqlitePool) -> anyhow::Result<u64> {
 /// applied to is not telling you anything about what to learn next.
 pub async fn common_gaps(
     pool: &SqlitePool,
-    window_secs: i64,
+    range: RadarWindow,
     limit: usize,
 ) -> anyhow::Result<Vec<(String, i64)>> {
-    let cutoff = now() - window_secs;
-    let window = radar_window(window_secs);
+    let cutoff = range.cutoff;
+    let window = range.predicate();
     let rows: Vec<(String,)> = sqlx::query_as(&format!(
         "SELECT missing FROM candidates
          WHERE {window}
@@ -1380,32 +1412,87 @@ mod tests {
                 .await
                 .unwrap();
         }
-        let rows = recent_filtered(pool, 3600, &RadarFilter::default(), 10)
+        let posted = RadarWindow::new(1, false);
+        let rows = recent_filtered(pool, posted, &RadarFilter::default(), 10)
             .await
             .unwrap();
         assert_eq!(
             rows.iter().map(|row| row.urn.as_str()).collect::<Vec<_>>(),
             ["history", "new"]
         );
-        assert_eq!(recent_count(pool, 3600).await.unwrap(), 2);
+        assert_eq!(recent_count(pool, posted).await.unwrap(), 2);
         assert_eq!(
-            radar_facets(pool, 3600).await.unwrap().0,
+            radar_facets(pool, posted).await.unwrap().0,
             ["greenhouse", "lever"]
         );
-        assert!(tag_facets(pool, 3600).await.unwrap().is_empty());
-        assert!(common_gaps(pool, 3600, 10).await.unwrap().is_empty());
-        assert!(fact_facets(pool, "role", 3600).await.unwrap().is_empty());
+        assert!(tag_facets(pool, posted).await.unwrap().is_empty());
+        assert!(common_gaps(pool, posted, 10).await.unwrap().is_empty());
+        assert!(fact_facets(pool, "role", posted).await.unwrap().is_empty());
+        let found = RadarWindow::new(1, true);
+        let discoveries = recent_filtered(pool, found, &RadarFilter::default(), 10)
+            .await
+            .unwrap();
+        assert_eq!(discoveries.len(), 5);
+        assert_eq!(recent_count(pool, found).await.unwrap(), 5);
+        assert!(radar_facets(pool, found)
+            .await
+            .unwrap()
+            .0
+            .contains(&"workday".to_string()));
+        assert!(discoveries.iter().all(|row| row.urn != "future"));
         let fresh = fresh_matches(pool, 55.).await.unwrap();
         assert_eq!(fresh.len(), 1);
         assert_eq!(fresh[0].urn, "new");
         assert!(fresh_matches(pool, 95.).await.unwrap().is_empty());
         assert!(eligible(pool).await.unwrap().is_empty());
-        let wider = recent_filtered(pool, 86400, &RadarFilter::default(), 10)
-            .await
-            .unwrap();
+        let wider = recent_filtered(
+            pool,
+            RadarWindow::new(24, false),
+            &RadarFilter::default(),
+            10,
+        )
+        .await
+        .unwrap();
         assert_eq!(wider.len(), 5);
         assert_eq!(wider.last().unwrap().urn, "no-date");
         assert!(wider.last().unwrap().age_str().starts_with("Seen "));
+    }
+
+    #[tokio::test]
+    async fn discovery_time_drives_sorting_cutoff_and_bulk_actions_together() {
+        let (_serial, pool) = fixture().await;
+        for (urn, detected, posted) in [
+            ("old", 7200, 8000),
+            ("first", 600, 9000),
+            ("second", 30, 12000),
+        ] {
+            insert_at(pool, urn, "India", "scored").await;
+            sqlx::query("UPDATE candidates SET detected_at=?,posted_at=? WHERE urn=?")
+                .bind(now() - detected)
+                .bind(now() - posted)
+                .bind(urn)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let found = RadarWindow::new(1, true);
+        let filter = RadarFilter::default();
+        let rows = recent_filtered(pool, found, &filter, 10).await.unwrap();
+        assert_eq!(
+            rows.iter().map(|row| row.urn.as_str()).collect::<Vec<_>>(),
+            ["second", "first"]
+        );
+        assert_eq!(dismiss_filtered(pool, found, &filter, 1).await.unwrap(), 1);
+        let visible = recent_filtered(pool, RadarWindow::new(24, false), &filter, 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            visible
+                .iter()
+                .map(|row| row.urn.as_str())
+                .collect::<Vec<_>>(),
+            ["old", "first"]
+        );
     }
 
     fn india_only() -> crate::settings::Settings {
@@ -1472,9 +1559,14 @@ mod tests {
         insert_at(pool, "urn:gone", "Bengaluru, India", "dismissed").await;
         insert_at(pool, "urn:here", "Pune, India", "scored").await;
 
-        let visible = recent_filtered(pool, 86_400, &RadarFilter::default(), 50)
-            .await
-            .unwrap();
+        let visible = recent_filtered(
+            pool,
+            RadarWindow::new(24, false),
+            &RadarFilter::default(),
+            50,
+        )
+        .await
+        .unwrap();
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].urn, "urn:here");
 
@@ -1482,7 +1574,9 @@ mod tests {
             status: "dismissed".into(),
             ..Default::default()
         };
-        let back = recent_filtered(pool, 86_400, &asked, 50).await.unwrap();
+        let back = recent_filtered(pool, RadarWindow::new(24, false), &asked, 50)
+            .await
+            .unwrap();
         assert_eq!(back.len(), 1);
         assert_eq!(back[0].urn, "urn:gone");
     }
@@ -1500,7 +1594,12 @@ mod tests {
             q: "pune".into(),
             ..Default::default()
         };
-        assert_eq!(dismiss_filtered(pool, 86_400, &f, 500).await.unwrap(), 1);
+        assert_eq!(
+            dismiss_filtered(pool, RadarWindow::new(24, false), &f, 500)
+                .await
+                .unwrap(),
+            1
+        );
 
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT urn, status FROM candidates ORDER BY urn")

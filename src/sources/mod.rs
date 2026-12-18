@@ -49,6 +49,8 @@ pub struct Fetched {
     /// Total examined, including known IDs skipped before fetching descriptions.
     pub scanned: usize,
     pub posts: Vec<RawPost>,
+    /// Earliest allowed next poll after a rate limit, in Unix seconds.
+    pub retry_at: Option<i64>,
     pub notes: Vec<Note>,
 }
 
@@ -76,7 +78,11 @@ impl Fetched {
     }
 }
 
-/// Every source is a plug: fetch a batch of current posts. The pipeline handles
+/// Multi-board sources send completed boards here while the others are in flight.
+/// A bounded channel keeps a slow database from building an unbounded backlog.
+pub type Batches = tokio::sync::mpsc::Sender<Fetched>;
+
+/// Each fetch returns a final batch, including any scheduling advice. The pipeline handles
 /// dedup, classification, scoring and release — sources only retrieve and
 /// normalise.
 #[async_trait::async_trait]
@@ -87,7 +93,7 @@ pub trait JobSource: Send + Sync {
     /// from construction-time config, so boards and queries can be edited in the
     /// dashboard without a restart. A source with nothing configured returns an
     /// empty batch; the crawl loop treats that as a no-op.
-    async fn fetch(&self, s: &Settings) -> anyhow::Result<Fetched>;
+    async fn fetch(&self, s: &Settings, batches: Batches) -> anyhow::Result<Fetched>;
 
     /// Whether this source is switched on right now. Separate from fetch() so
     /// the dashboard can distinguish "off" from "on but returning nothing".

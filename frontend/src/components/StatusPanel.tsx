@@ -54,9 +54,11 @@ function SourceCard({ s }: { s: Source }) {
     ? 'bg-slate-700'
     : s.last_error
       ? 'bg-rose-400'
-      : s.running
-        ? 'bg-sky-400 animate-pulse'
-        : 'bg-emerald-400'
+      : s.rate_limited || s.notes.some((n) => !n.ok)
+        ? 'bg-amber-400'
+        : s.running
+          ? 'bg-sky-400 animate-pulse'
+          : 'bg-emerald-400'
 
   const when = !s.enabled
     ? 'off'
@@ -73,11 +75,17 @@ function SourceCard({ s }: { s: Source }) {
     <div className="rounded-lg bg-slate-900/40 p-3 ring-1 ring-slate-800/80">
       <div className="flex items-center gap-2">
         <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dot}`} />
-        <span className="text-sm text-slate-200">{s.label}</span>
+        <span className="text-sm text-slate-200">{s.name === 'linkedin_guest' ? 'LinkedIn Jobs' : s.label}</span>
         <span className="text-xs text-slate-600">{when}</span>
       </div>
 
-      {s.enabled && s.last_run !== null && (
+      {s.enabled && s.rate_limited && (
+        <p className="mt-2 text-xs text-amber-300">
+          Rate limited (HTTP 429). The crawler will retry automatically
+          {s.next_run && ` at ${new Date(s.next_run * 1000).toLocaleTimeString()}`}.
+        </p>
+      )}
+      {s.enabled && (s.running || s.last_run !== null) && (
         <p className="mt-1 text-xs text-slate-500">{counters(s)}</p>
       )}
 

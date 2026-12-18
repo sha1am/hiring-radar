@@ -78,45 +78,62 @@ function InstantDot({ what }: { what: string }) {
   )
 }
 
-/// One row on the radar.
-///
-/// Two lines, both of them scannable: the title at full contrast, everything
-/// else in one muted run. The old version used three lines and two different
-/// chip styles, which meant a hundred rows had no shape at all — every piece of
-/// text was the same size and colour as every other, so nothing stood out and
-/// your eye had nowhere to land.
-///
-/// The tier is a 2px accent bar rather than a coloured pill: rank is a property
-/// of the whole row, and a pill competes with the score for the same job.
-export function RadarRow({ card }: { card: CardT }) {
+function foundAge(seconds: number) {
+  if (seconds < 60) return 'just now'
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
+  return `${Math.floor(seconds / 86400)}d ago`
+}
+
+export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
   const target = card.apply_target || card.url
   const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
   const timed = card.posted_at !== null && ['greenhouse', 'lever', 'linkedin_voyager'].includes(card.source)
+  const detected = new Date(card.detected_at * 1000)
+  const age = Date.now() / 1000 - card.detected_at
   const elapsed = Date.now() / 1000 - (card.posted_at ?? 0)
   const fresh = timed && elapsed >= 0 && elapsed < 3600
   const timestamp = new Date((card.posted_at ?? card.detected_at) * 1000)
   return (
     <li className="group flex items-center gap-2 rounded-md px-3 py-3 hover:bg-slate-900/70 sm:gap-4">
       <span aria-hidden className={`w-0.5 shrink-0 self-stretch rounded-full ${fresh ? 'bg-emerald-400' : TIER_ACCENT[rankOf(card)] ?? TIER_ACCENT.marginal}`} />
-      <a href={card.url} target="_blank" rel="noreferrer noopener" className="min-w-0 flex-1">
-        <span className="block text-sm font-medium text-slate-200 group-hover:text-white">
-          {card.title}
-        </span>
-        <span className="mt-0.5 block text-xs leading-5 text-slate-400">
-          {[card.company, card.location, card.source_label].filter(Boolean).join(' · ')}
-        </span>
-        <Dotted
-          className="mt-0.5 hidden sm:block"
-          parts={[facts(card), stack(card), ACTIONED.includes(card.status) ? card.status : null]}
-        />
-        <time
-          dateTime={timestamp.toISOString()}
-          title={timed ? timestamp.toLocaleString() : card.age}
-          className={`mt-1 block text-xs ${fresh ? 'font-medium text-emerald-300' : 'text-slate-400'}`}
-        >
-          {card.age}
-        </time>
-      </a>
+      <div className="min-w-0 flex-1 break-words">
+        <a href={card.url} target="_blank" rel="noreferrer noopener" className="block">
+          <span className="block text-sm font-medium text-slate-200 group-hover:text-white">
+            {card.title}
+          </span>
+          <span className="mt-0.5 block text-xs leading-5 text-slate-400">
+            {[card.company, card.location, card.source_label].filter(Boolean).join(' · ')}
+          </span>
+          <Dotted
+            className="mt-0.5 hidden sm:block"
+            parts={[facts(card), stack(card), ACTIONED.includes(card.status) ? card.status : null]}
+          />
+          <span className="mt-1 block text-xs text-slate-400">
+            {found && (
+              <time dateTime={detected.toISOString()} title={detected.toLocaleString()}
+                className={age < 3600 ? 'font-medium text-sky-300' : ''}>
+                Found {foundAge(age)}
+              </time>
+            )}
+            {(!found || card.posted_at !== null) && (
+              <time dateTime={timestamp.toISOString()} title={timed ? timestamp.toLocaleString() : card.age}
+                className={fresh ? 'font-medium text-emerald-300' : ''}>
+                {found && ' · '}{card.age}
+              </time>
+            )}
+            {found && card.posted_at === null && ' · Posting date unknown'}
+          </span>
+        </a>
+        {(card.summary || card.excerpt || card.reason) && (
+          <details className="mt-1 text-xs leading-5 text-slate-400">
+            <summary className="w-fit cursor-pointer text-sky-300 hover:underline">Job details</summary>
+            <p>{card.summary || card.excerpt}</p>
+            {card.reason && <p className="mt-1">{card.reason}</p>}
+            <Requirements card={card} />
+          </details>
+        )}
+      </div>
       <div className="flex shrink-0 flex-col items-end gap-2">
         <div className="flex items-center gap-1.5">
           {card.instant && <InstantDot what={stack(card, 2) ?? 'watched'} />}

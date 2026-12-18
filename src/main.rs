@@ -228,7 +228,7 @@ async fn main() -> anyhow::Result<()> {
                 .max(90),
         ),
         (
-            Box::new(LinkedInGuest::new(http.clone())),
+            Box::new(LinkedInGuest::new(http.clone(), pool.clone())),
             cfg.crawl.target_search_secs,
         ),
         (
@@ -367,97 +367,132 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
             })
             .await;
 
-        match source.fetch(&live).await {
-            Ok(fetched) if fetched.posts.is_empty() && fetched.scanned == 0 => {
-                let notes = fetched.notes.clone();
-                tracing::debug!(source = %name, "nothing returned (source disabled or empty)");
-                state.with_status(&name, |s| s.notes = notes).await;
+        if enabled {
+            state.notify_ui();
+        }
+        // Keep the backfill decision fixed across every board in this cycle.
+        let backfill = enabled && db::seen_count(&state.pool, &name).await.unwrap_or(0) == 0;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        let mut progress = CrawlProgress::default();
+        let consume = async {
+            while let Some(batch) = rx.recv().await {
+                progress.ingest(&state, &name, backfill, batch).await;
             }
-            Ok(fetched) => {
-                let notes = fetched.notes.clone();
-                let mut posts = fetched.posts;
-                let scanned = fetched.scanned.max(posts.len());
-                posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
-                state
-                    .with_status(&name, |s| {
-                        s.notes = notes;
-                        s.fetched = scanned;
-                        s.total_fetched += scanned as u64;
-                    })
-                    .await;
-                // First non-empty cycle for this source is a backfill: record, don't notify.
-                let bootstrapping = db::seen_count(&state.pool, &name).await.unwrap_or(0) == 0;
-                let mut new_count = 0;
-                let mut backfilled = 0;
-                let mut last_update = std::time::Instant::now();
-                for post in posts {
-                    let urn = post.urn();
-                    let is_new = db::record_seen(&state.pool, &urn, &name, bootstrapping)
-                        .await
-                        .unwrap_or(false);
-                    if !is_new {
-                        continue; // already handled on an earlier cycle
-                    }
-                    // On the first crawl we still ingest — the radar needs history
-                    // to show — but as 'backfilled', which can never fire.
-                    match pipeline::ingest(&state, post, bootstrapping).await {
-                        Err(e) => {
-                            // Retry the next crawl instead of losing this job for good.
-                            if let Err(cleanup)=sqlx::query("DELETE FROM seen WHERE urn=? AND NOT EXISTS(SELECT 1 FROM candidates WHERE urn=?)").bind(&urn).bind(&urn).execute(&state.pool).await {
-                                tracing::warn!(%cleanup, "could not clear failed ingest");
-                            }
-                            tracing::warn!(source = %name, %e, "ingest failed");
-                        }
-                        Ok(outcome) => {
-                            state.with_status(&name, |s| s.note_outcome(&outcome)).await;
-                            if last_update.elapsed() >= Duration::from_secs(10) {
-                                state.notify_ui();
-                                last_update = std::time::Instant::now();
-                            }
-                            if bootstrapping {
-                                backfilled += 1;
-                            } else {
-                                new_count += 1;
-                            }
-                        }
-                    }
-                }
-                state
-                    .with_status(&name, |s| {
-                        s.new_posts = if bootstrapping { backfilled } else { new_count };
-                        if bootstrapping {
-                            s.bootstrapped = true;
-                        }
-                    })
-                    .await;
-                if bootstrapping {
-                    tracing::info!(source = %name, backfilled,
-                        "bootstrapped (history on the radar, nothing notified)");
-                    state.notify_ui();
-                } else if new_count > 0 {
-                    tracing::info!(source = %name, new_count, "new posts ingested");
-                    // Instant path: don't wait for the next tick to fire exceptional matches.
-                    if let Err(e) = release::run(&state).await {
-                        tracing::warn!(%e, "post-crawl release failed");
-                    }
-                }
+        };
+        // The source owns the only sender. Returning (including on error) closes
+        // it and lets the consumer drain any completed boards before we finish.
+        let (result, ()) = tokio::join!(source.fetch(&live, tx), consume);
+        let mut retry_at = None;
+        match result {
+            Ok(batch) => {
+                retry_at = batch.retry_at;
+                progress.ingest(&state, &name, backfill, batch).await;
             }
             Err(e) => {
                 tracing::warn!(source = %name, %e, "fetch failed");
-                let msg = e.to_string();
-                state.with_status(&name, |s| s.last_error = Some(msg)).await;
+                state
+                    .with_status(&name, |s| s.last_error = Some(e.to_string()))
+                    .await;
+            }
+        }
+        if progress.processed > 0 {
+            tracing::info!(source = %name, new_posts = progress.processed, backfill, "crawl ingested new posts");
+            if backfill {
+                state.with_status(&name, |s| s.bootstrapped = true).await;
+            } else if let Err(e) = release::run(&state).await {
+                tracing::warn!(%e, "post-crawl release failed");
             }
         }
 
-        let extra = if jitter > 0 {
-            rand::thread_rng().gen_range(0..=jitter)
-        } else {
-            0
-        };
-        let wait = interval + extra;
-        state.with_status(&name, |s| s.end_cycle(wait)).await;
+        let extra = rand::thread_rng().gen_range(0..=jitter);
+        let cooldown = retry_at
+            .unwrap_or_default()
+            .saturating_sub(model::now())
+            .max(0) as u64;
+        let wait = interval.max(cooldown).saturating_add(extra);
+        state
+            .with_status(&name, |s| {
+                s.rate_limited = cooldown > 0;
+                s.end_cycle(wait);
+            })
+            .await;
         state.notify_ui();
         tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
+}
+
+#[derive(Default)]
+struct CrawlProgress {
+    processed: usize,
+    last_update: Option<std::time::Instant>,
+}
+
+impl CrawlProgress {
+    async fn ingest(
+        &mut self,
+        state: &AppState,
+        name: &str,
+        backfill: bool,
+        batch: sources::Fetched,
+    ) {
+        let scanned = batch.scanned.max(batch.posts.len());
+        state
+            .with_status(name, |s| {
+                s.notes.extend(batch.notes);
+                s.fetched += scanned;
+                s.total_fetched += scanned as u64;
+            })
+            .await;
+
+        let mut changed = false;
+        let mut posts = batch.posts;
+        posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
+        for post in posts {
+            let urn = post.urn();
+            match db::record_seen(&state.pool, &urn, name, backfill).await {
+                Ok(true) => {}
+                Ok(false) => continue,
+                Err(e) => {
+                    tracing::warn!(source = name, %e, "dedup failed, will retry next crawl");
+                    continue;
+                }
+            }
+            match pipeline::ingest(state, post, backfill).await {
+                Err(e) => {
+                    // Allow retry without dropping a candidate already inserted.
+                    if let Err(cleanup) = sqlx::query(
+                        "DELETE FROM seen WHERE urn=? AND NOT EXISTS(SELECT 1 FROM candidates WHERE urn=?)"
+                    ).bind(&urn).bind(&urn).execute(&state.pool).await {
+                        tracing::warn!(%cleanup, "could not clear failed ingest");
+                    }
+                    tracing::warn!(source = name, %e, "ingest failed");
+                }
+                Ok(outcome) => {
+                    self.processed += 1;
+                    state
+                        .with_status(name, |s| {
+                            s.new_posts += 1;
+                            s.note_outcome(&outcome);
+                        })
+                        .await;
+                    changed |= matches!(outcome, status::Outcome::Stored { .. });
+                    if changed
+                        && self
+                            .last_update
+                            .is_none_or(|t| t.elapsed() >= Duration::from_secs(3))
+                    {
+                        state.notify_ui();
+                        self.last_update = Some(std::time::Instant::now());
+                        changed = false;
+                    }
+                }
+            }
+        }
+        // Flush the tail even when the next board takes minutes to finish.
+        if changed {
+            state.notify_ui();
+            self.last_update = Some(std::time::Instant::now());
+        }
     }
 }
 

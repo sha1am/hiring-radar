@@ -9,17 +9,22 @@ import { Segmented, inputClass } from '../ui'
 /// afternoon" is a ranking, where the best match from six hours ago beats a
 /// fresh mediocre one.
 const SORTS: [SortKey, string, string][] = [
-  ['newest', 'new', 'Most recently posted first'],
+  ['newest', 'new', 'Newest first'],
   ['score', 'best', 'Highest match score first'],
   ['oldest', 'old', 'Oldest first — for working back through a backlog'],
 ]
 
+const TIMELINES: [F['time'], string, string][] = [
+  ['posted', 'Posted', 'Use the posting date supplied by the source'],
+  ['found', 'Found', 'Use the time Hiring Radar first found the listing'],
+]
+
 const WINDOWS: [number, string, string][] = [
-  [1, '1h', 'Only listings with a source timestamp from the last hour'],
+  [1, '1h', 'Last hour'],
   [6, '6h', 'Last 6 hours'],
-  [24, '24h', 'Posted in the last day'],
-  [72, '3d', 'Posted in the last 3 days'],
-  [168, '7d', 'Posted in the last week'],
+  [24, '24h', 'Last day'],
+  [72, '3d', 'Last 3 days'],
+  [168, '7d', 'Last week'],
 ]
 
 /// The stored keys are terse; these are what a person reads.
@@ -178,6 +183,7 @@ export function FilterBar({
   return (
     <div className="space-y-3">
       <div className="flex flex-wrap items-center gap-2">
+        <Segmented options={TIMELINES} value={filters.time} onChange={(time) => set({ time })} />
         <Segmented options={WINDOWS} value={filters.hours} onChange={(hours) => set({ hours })} />
 
         <input
@@ -324,17 +330,17 @@ export function FilterBar({
         </div>
       )}
 
-      <div className="flex items-center justify-between">
-        <p className="text-xs text-slate-600">
-          <span className="text-slate-400">{n > 0 ? shown : total}</span>
-          {n > 0 && ` of ${total}`} in the last {filters.hours}h
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-slate-400" aria-live="polite">
+          <span className="font-medium text-slate-200">{shown}</span>
+          {shown !== total && ` of ${total}`} {filters.time} in the last {filters.hours}h
         </p>
         <div className="flex items-center gap-3">
           {n > 0 && (
             <button
               // Clears what you're looking for. Keeps the window and the ordering,
               // which are how you're reading the board, not what you're after.
-              onClick={() => setFilters({ ...emptyFilters(filters.hours), sort: filters.sort })}
+              onClick={() => setFilters({ ...emptyFilters(filters.hours), time: filters.time, sort: filters.sort })}
               className="text-xs text-slate-500 hover:text-slate-200"
             >
               Clear filters
