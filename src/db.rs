@@ -938,14 +938,22 @@ pub async fn recent_count(pool: &SqlitePool, range: RadarWindow) -> anyhow::Resu
 /// NOT pruned — it is what stops a re-crawl from re-notifying, so it has to
 /// outlive the candidate row.
 pub async fn prune_candidates(pool: &SqlitePool, older_than_secs: i64) -> anyhow::Result<u64> {
-    let res = sqlx::query(
-        "DELETE FROM candidates
-         WHERE COALESCE(posted_at, detected_at) < ?
-           AND status NOT IN ('notified','sent','applied')",
-    )
-    .bind(now() - older_than_secs)
-    .execute(pool)
-    .await?;
+    let cutoff = now() - older_than_secs;
+    let mut tx = pool.begin().await?;
+    let res = sqlx::query("DELETE FROM candidates WHERE COALESCE(posted_at, detected_at) < ?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    // Keep recent alert claims for the rolling budget even when the listing ages out.
+    sqlx::query("DELETE FROM notifications WHERE fired_at < ?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM feedback WHERE at < ?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     Ok(res.rows_affected())
 }
 
@@ -1559,6 +1567,47 @@ mod tests {
             ..Default::default()
         };
         insert_candidate(pool, &n, status).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn week_old_jobs_expire_across_statuses_but_remain_seen() {
+        let (_serial, pool) = fixture().await;
+        for status in [
+            "backfilled",
+            "sent",
+            "notified",
+            "applied",
+            "dismissed",
+            "scored",
+        ] {
+            insert_at(pool, status, "Pune", status).await;
+            record_seen(pool, status, "greenhouse", false)
+                .await
+                .unwrap();
+        }
+        let week = crate::config::MAX_JOB_DAYS * 86400;
+        sqlx::query("UPDATE candidates SET posted_at=?")
+            .bind(now() - week - 1)
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE candidates SET detected_at=posted_at, posted_at=NULL WHERE status='applied'",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        insert_at(pool, "fresh", "Mumbai", "applied").await;
+        assert_eq!(prune_candidates(pool, week).await.unwrap(), 6);
+        assert!(!record_seen(pool, "applied", "greenhouse", false)
+            .await
+            .unwrap());
+        assert_eq!(
+            recent_count(pool, RadarWindow::new(168, false))
+                .await
+                .unwrap(),
+            1
+        );
     }
 
     #[tokio::test]

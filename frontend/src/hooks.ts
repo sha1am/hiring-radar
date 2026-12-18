@@ -88,7 +88,7 @@ export function useFilters(defaultHours: number): [Filters, (f: Filters) => void
     const hours = Number(p.get('hours'))
     return {
       time: p.get('time') === 'found' ? 'found' : 'posted',
-      hours: Number.isFinite(hours) && hours > 0 ? hours : defaultHours,
+      hours: Number.isFinite(hours) && hours > 0 && hours <= 168 ? hours : defaultHours,
       q: p.get('q') ?? '',
       source: p.get('source') ?? '',
       status: p.get('status') ?? '',

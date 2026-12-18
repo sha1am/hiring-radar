@@ -537,7 +537,7 @@ export function SettingsPanel() {
         ))}
 
         <Num
-          label="Ignore Workday listings older than (days)"
+          label="Workday lookback (1–7 days)"
           value={s.workday_lookback_days}
           onChange={(v) => set('workday_lookback_days', v)}
         />
@@ -591,7 +591,7 @@ export function SettingsPanel() {
             value={s.per_poster_cap}
             onChange={(v) => set('per_poster_cap', v)}
           />
-          <Num label="Radar window (h)" value={s.radar_hours} onChange={(v) => set('radar_hours', v)} />
+          <Num label="Radar window (1–168 hours)" value={s.radar_hours} onChange={(v) => set('radar_hours', v)} />
           <Num label="Floor (drop below)" value={s.score_floor} onChange={(v) => set('score_floor', v)} />
           <Num label="Strong at" value={s.strong_min} onChange={(v) => set('strong_min', v)} />
           <Num

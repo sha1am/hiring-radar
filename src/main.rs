@@ -66,6 +66,8 @@ async fn main() -> anyhow::Result<()> {
     let mut db_path = std::env::var("RADAR_DB").unwrap_or_else(|_| "hiring.db".into());
     let backup = storage::Backup::restore(&mut db_path).await?;
     let pool = db::connect(&format!("sqlite:{db_path}?mode=rwc")).await?;
+    let keep = cfg.server.prune_after_days * 86_400;
+    db::prune_candidates(&pool, keep).await?;
     let auth = auth.with_google(pool.clone(), backup.clone()).await?;
     tracing::info!(db = %db_path, "database ready");
 
@@ -316,13 +318,16 @@ async fn main() -> anyhow::Result<()> {
     // ---- housekeeping: drop rows nobody can see any more ----
     {
         let st = state.clone();
-        let keep = cfg.server.prune_after_days.max(1) * 86400;
         tokio::spawn(async move {
-            let mut iv = tokio::time::interval(Duration::from_secs(6 * 3600));
+            let mut iv = tokio::time::interval(Duration::from_secs(15 * 60));
+            iv.tick().await; // Already pruned before startup.
             loop {
                 iv.tick().await;
                 match db::prune_candidates(&st.pool, keep).await {
-                    Ok(n) if n > 0 => tracing::info!(pruned = n, "old candidates dropped"),
+                    Ok(n) if n > 0 => {
+                        st.notify_ui();
+                        tracing::info!(pruned = n, "old candidates dropped");
+                    }
                     Err(e) => tracing::warn!(%e, "prune failed"),
                     _ => {}
                 }
@@ -446,11 +451,19 @@ impl CrawlProgress {
             .await;
 
         let mut changed = false;
+        let cutoff = model::now() - state.cfg.server.prune_after_days * 86_400;
         let mut posts = batch.posts;
         posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
         for post in posts {
             let urn = post.urn();
             let repair = batch.repairs.get(&urn).copied();
+            if post
+                .posted_at
+                .or_else(|| repair.map(|h| h.first_seen))
+                .is_some_and(|t| t < cutoff)
+            {
+                continue;
+            }
             if repair.is_none() {
                 match db::record_seen(&state.pool, &urn, name, backfill).await {
                     Ok(true) => {}

@@ -146,8 +146,10 @@ A restart can lose unsaved scan results. The next scan rediscovers live listings
 A failed restore stops startup
 to protect the remote data. A conflicting write fails instead of replacing
 a newer snapshot. A single instance is required. Snapshot size is capped at
-32 MiB compressed, 192 MiB expanded. The hosted starter config prunes unacted
-listings after seven days.
+32 MiB compressed, 192 MiB expanded. Listings expire after seven days, including jobs marked applied, sent or dismissed.
+Cleanup runs at startup and every 15 minutes, using publication time where available
+and discovery time otherwise. Hashed listing IDs remain to prevent duplicate alerts.
+Your résumé and preferences have their own storage and do not expire.
 
 To pair or rotate storage, keep the Render-generated `RADAR_STORAGE_SEED`
 private. Read `/api/storage/public-key` while signed in and pass that public

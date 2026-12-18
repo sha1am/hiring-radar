@@ -425,7 +425,9 @@ impl Settings {
         self.voyager_queries.retain(|q| !q.is_empty());
         self.voyager_queries.dedup();
         self.voyager_query_id = self.voyager_query_id.trim().to_string();
-        self.lookback_hours = self.lookback_hours.clamp(1, 24 * 14);
+        self.lookback_hours = self
+            .lookback_hours
+            .clamp(1, 24 * crate::config::MAX_JOB_DAYS);
         self.voyager_max_pages = self.voyager_max_pages.clamp(1, 25);
         self.voyager_poll_pages = self.voyager_poll_pages.clamp(1, self.voyager_max_pages);
 
@@ -440,11 +442,13 @@ impl Settings {
         self.strong_min = self.strong_min.clamp(self.score_floor + 1.0, 99.0);
         self.exceptional_min = self.exceptional_min.clamp(self.strong_min + 1.0, 100.0);
         self.settle_strong_secs = self.settle_strong_secs.clamp(0, 24 * 3600);
-        self.candidate_ttl_secs = self.candidate_ttl_secs.clamp(3600, 30 * 86400);
+        self.candidate_ttl_secs = self
+            .candidate_ttl_secs
+            .clamp(3600, crate::config::MAX_JOB_DAYS * 86400);
         self.adaptive_end = self.adaptive_end.clamp(self.score_floor, 100.0);
         self.adaptive_start = self.adaptive_start.clamp(self.adaptive_end, 100.0);
         self.resume_weight = self.resume_weight.clamp(0.0, 1.0);
-        self.radar_hours = self.radar_hours.clamp(1, 24 * 30);
+        self.radar_hours = self.radar_hours.clamp(1, 24 * crate::config::MAX_JOB_DAYS);
         self.outbox_min = self.outbox_min.clamp(self.score_floor, 100.0);
 
         // Free-text lists: drop blanks, trim, lowercase, dedupe. These are all
@@ -486,7 +490,9 @@ impl Settings {
         }
         self.workday_sites.retain(|w| !w.is_empty());
         self.workday_sites.dedup();
-        self.workday_lookback_days = self.workday_lookback_days.clamp(1, 120);
+        self.workday_lookback_days = self
+            .workday_lookback_days
+            .clamp(1, crate::config::MAX_JOB_DAYS);
         // A career longer than this is a parse error or a typo, and either way
         // it would make every posting look like a step down.
         self.years_experience = self.years_experience.filter(|y| (0..=50).contains(y));

@@ -805,8 +805,9 @@ async fn save_draft(
 fn window_hours(q: &HashMap<String, String>, live: &Settings) -> i64 {
     q.get("hours")
         .and_then(|h| h.trim().parse::<i64>().ok())
-        .filter(|h| (1..=24 * 30).contains(h))
+        .filter(|h| (1..=24 * crate::config::MAX_JOB_DAYS).contains(h))
         .unwrap_or(live.radar_hours)
+        .min(24 * crate::config::MAX_JOB_DAYS)
 }
 
 fn radar_limit(q: &HashMap<String, String>) -> i64 {

@@ -130,16 +130,16 @@ pub struct ServerCfg {
     /// override per-request; this is what a fresh page load shows.
     #[serde(default = "def_radar_hours")]
     pub radar_hours: i64,
-    /// Candidates older than this are deleted outright, except ones you acted
-    /// on. Keeps SQLite from growing without bound on a busy board set.
+    /// Maximum age of a listing in days, including completed applications.
     #[serde(default = "def_prune_days")]
     pub prune_after_days: i64,
 }
 fn def_radar_hours() -> i64 {
     24
 }
+pub const MAX_JOB_DAYS: i64 = 7;
 fn def_prune_days() -> i64 {
-    30
+    MAX_JOB_DAYS
 }
 
 /// Who reads the postings, and where.
@@ -258,6 +258,7 @@ impl Config {
         if cfg.email.smtp_password.is_none() {
             tracing::info!("Email delivery is inactive (SMTP_PASSWORD unset)");
         }
+        cfg.server.prune_after_days = cfg.server.prune_after_days.clamp(1, MAX_JOB_DAYS);
         Ok(cfg)
     }
 }
