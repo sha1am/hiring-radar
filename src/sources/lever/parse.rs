@@ -30,6 +30,18 @@ pub fn to_post(slug: &str, company: &str, p: Posting) -> RawPost {
         .filter(|ms| *ms > 0)
         .and_then(|ms| crate::timeparse::plausible(ms / 1000));
 
+    let mut sites: Vec<String> = Vec::new();
+    for city in p
+        .categories
+        .location
+        .iter()
+        .chain(p.categories.all_locations.iter().flatten())
+    {
+        let city = city.trim();
+        if !city.is_empty() && !sites.iter().any(|s| s.eq_ignore_ascii_case(city)) {
+            sites.push(city.to_string());
+        }
+    }
     let url = p.hosted_url.clone();
     RawPost {
         source: SOURCE.into(),
@@ -38,7 +50,7 @@ pub fn to_post(slug: &str, company: &str, p: Posting) -> RawPost {
         external_id: format!("{slug}:{}", p.id),
         title: p.text,
         company: company.to_string(),
-        location: p.categories.location.clone(),
+        location: (!sites.is_empty()).then(|| sites.join(" / ")),
         body,
         posted_at,
         // The apply URL when given, so the card's button lands on the form
@@ -70,6 +82,15 @@ mod tests {
             "additionalPlain": "Benefits."
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn includes_alternate_offices_without_repeating_the_primary_site() {
+        let mut listing = posting();
+        listing.categories.location = Some("Berlin".into());
+        listing.categories.all_locations = Some(vec!["Berlin".into(), "Bengaluru".into()]);
+        let post = to_post("example", "Example", listing);
+        assert_eq!(post.location.as_deref(), Some("Berlin / Bengaluru"));
     }
 
     #[test]

@@ -7,10 +7,12 @@ import { Skeleton, inputClass } from '../ui'
 const names = new Intl.DisplayNames(['en'], { type: 'region' })
 const language = (name: string) => name === 'Go' ? 'Golang' : name
 
-export function searchLabel(search: Search) {
+export function searchLabel(search: Search, years?: number | null) {
   const countries = search.countries.map((code) => names.of(code)).join(', ') || 'All countries'
   const languages = search.languages.map(language).join(', ') || 'All languages'
-  return `${countries} · ${languages}`
+  const experience = years == null || search.experience === 'all' ? '' :
+    ` · ${years} yrs${search.experience === 'stated' ? ' (stated)' : ''}`
+  return `${countries} · ${languages}${experience}`
 }
 
 function Options({ title, options, selected, set, hint, searchable = false }: {
@@ -119,8 +121,26 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
         <Options title="Active languages" options={languages.sort(selectedFirst(options.search.languages))}
           selected={draft.languages} set={(languages) => setDraft({ ...draft, languages })}
           hint="Show jobs mentioning at least one selected language. Clear the selection to include jobs with no language listed." />
+        <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-4">
+          <label htmlFor="experience-mode" className="text-sm font-medium text-slate-100">
+            Experience {profile.years !== null && <span className="text-sky-300">· {profile.years} years</span>}
+          </label>
+          <select id="experience-mode" value={draft.experience}
+            onChange={(e) => setDraft({ ...draft, experience: e.target.value as Search['experience'] })}
+            className={`${inputClass} mt-2 block w-full sm:max-w-sm`}>
+            <option value="profile">Match my experience</option>
+            <option value="stated">Only matching stated requirements</option>
+            <option value="all">All experience levels</option>
+          </select>
+          <p className="mt-2 text-xs leading-5 text-slate-400">
+            {draft.experience === 'all' ? 'Keep every experience level in the results.'
+              : profile.years === null ? 'Set your years of experience or upload a résumé in Settings to enable this filter.'
+              : draft.experience === 'stated' ? 'Only show jobs with a stated experience range or minimum that fits your years.'
+              : 'Show jobs that fit your years. Include listings with no stated range unless the title clearly falls outside your level.'}
+          </p>
+        </div>
       </fieldset>
-      <div className="space-y-2 text-xs leading-5 text-slate-400">
+      <div className="space-y-2 text-sm leading-5 text-slate-400">
         <div className="flex items-center justify-between">
           <h2 className="text-sm font-medium text-slate-200">Résumé matching</h2>
           <button onClick={() => go('settings')} className="text-sky-300 hover:underline">Manage résumé →</button>
@@ -132,8 +152,9 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
             <div className="flex flex-wrap gap-2">
               {draft.languages.map((v) => (
                 <span key={v} className="rounded-md bg-slate-900 px-2 py-1">
-                  <span className="text-slate-200">{language(v)}</span> · {profile.work_stack.includes(v)
-                    ? 'Work or projects' : profile.stack.includes(v) ? 'Skills list' : 'No résumé match'}
+                  <span className="text-slate-200">{language(v)}</span> · {profile.employment_stack.includes(v)
+                    ? 'Work experience' : profile.project_stack.includes(v) ? 'Projects'
+                    : profile.stack.includes(v) ? 'Skills list' : 'No résumé match'}
                 </span>
               ))}
             </div>
@@ -143,7 +164,7 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
       </div>
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
       <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-slate-800 bg-slate-950 py-4">
-        <p className="truncate text-xs text-slate-300">{searchLabel(draft)}</p>
+        <p className="truncate text-xs text-slate-300">{searchLabel(draft, profile.years)}</p>
         <button onClick={save} disabled={saving} className="shrink-0 rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-300 disabled:opacity-60">
           {saving ? 'Saving…' : 'Save search'}
         </button>

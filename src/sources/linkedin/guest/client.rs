@@ -46,6 +46,7 @@ impl Client {
                 ("keywords", keywords),
                 ("location", location),
                 ("f_TPR", "r3600"),
+                ("sortBy", "DD"),
                 ("start", "0"),
             ])
             .timeout(std::time::Duration::from_secs(20))

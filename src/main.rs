@@ -104,7 +104,6 @@ async fn main() -> anyhow::Result<()> {
             // here, once, and said out loud.
             if s.migrate() {
                 s.sanitize();
-                db::save_settings(&pool, &s).await?;
                 tracing::info!(
                     version = s.settings_version,
                     policy = %s.location_policy,
@@ -112,6 +111,9 @@ async fn main() -> anyhow::Result<()> {
                     "settings migrated"
                 );
             }
+            // Ongoing jobs change the inferred years as time passes.
+            // Rebuild the saved search index even without a settings edit.
+            db::save_settings(&pool, &s).await?;
             s
         }
         None => {

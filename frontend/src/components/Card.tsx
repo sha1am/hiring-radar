@@ -158,7 +158,13 @@ function TrackJob({ card, onChanged }: { card: CardT; onChanged: () => void }) {
   )
 }
 
-export function RadarRow({ card, found, onChanged }: { card: CardT; found: boolean; onChanged: () => void }) {
+export function RadarRow({ card, found, onChanged, languages }: {
+  card: CardT
+  found: boolean
+  onChanged: () => void
+  languages: string[]
+}) {
+  const matching = languages.filter((l) => card.tags.includes(l))
   const target = card.apply_target || card.url
   const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
   const timed = card.posted_at !== null && ['greenhouse', 'lever', 'linkedin_voyager'].includes(card.source)
@@ -178,10 +184,14 @@ export function RadarRow({ card, found, onChanged }: { card: CardT; found: boole
           <span className="mt-0.5 block text-xs leading-5 text-slate-400">
             {[card.company, card.location, card.source_label].filter(Boolean).join(' · ')}
           </span>
-          <Dotted
-            className="mt-0.5 hidden sm:block"
-            parts={[facts(card), stack(card)]}
-          />
+          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+            {matching.map((l) => <span key={l} className="rounded bg-sky-400/10 px-1.5 py-0.5 font-medium text-sky-200">
+              {l === 'Go' ? 'Golang' : l}
+            </span>)}
+            <span>{card.years ?? 'Years not stated'}</span>
+            {card.role && <span>· {card.role}</span>}
+            {card.work_mode && <span>· {card.work_mode}</span>}
+          </span>
           <span className="mt-1 block text-xs text-slate-400">
             {found && (
               <time dateTime={detected.toISOString()} title={detected.toLocaleString()}
@@ -217,6 +227,7 @@ export function RadarRow({ card, found, onChanged }: { card: CardT; found: boole
       <details className="col-span-2 col-start-2 min-w-0 break-words text-xs leading-5 text-slate-400">
         <summary className="w-fit cursor-pointer py-1 text-sky-300 hover:underline">Job details</summary>
         <TrackJob card={card} onChanged={onChanged} />
+        <Dotted className="mt-2 text-slate-300" parts={[facts(card), stack(card, 12)]} />
         {card.dimensions.length > 0 && (
           <div className="my-2 space-y-2 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800">
             <p className="font-medium text-slate-200">Résumé match · {Math.round(card.score)}/100</p>
@@ -226,7 +237,7 @@ export function RadarRow({ card, found, onChanged }: { card: CardT; found: boole
               <p><span className="text-amber-300">Gaps</span> · {card.missing.join(', ')}</p>
             )}
             <Breakdown dimensions={card.dimensions} />
-            <p className="text-[11px]">The overall score adjusts for role and technology fit.</p>
+            <p className="text-[11px]">Role and technology fit affect the total. Unverified experience requirements and title-only listings cap the score at 71.</p>
           </div>
         )}
         {card.dimensions.length === 0 && card.reason && <p>{card.reason}</p>}

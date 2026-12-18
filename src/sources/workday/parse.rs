@@ -92,22 +92,52 @@ pub fn to_post(
         .and_then(|d| crate::timeparse::parse_opt(d.start_date.as_deref()))
         .or_else(|| p.posted_on.as_deref().and_then(|d| posted_at(d, now)));
 
-    // Workday splits the country off from the city. Scoring wants them together,
-    // or "Bengaluru" never satisfies a filter that says "India".
-    let location = match (
-        p.locations_text.as_deref(),
-        detail
-            .as_ref()
-            .and_then(|d| d.country.as_ref())
-            .and_then(|c| c.descriptor.as_deref()),
-    ) {
-        (Some(l), Some(c)) if !l.to_lowercase().contains(&c.to_lowercase()) => {
-            Some(format!("{l}, {c}"))
+    // A card can say just "3 Locations". Prefer the named sites from the
+    // detail response and index every city the employer actually offers.
+    let named = detail
+        .as_ref()
+        .and_then(|d| d.location.as_deref())
+        .filter(|s| !s.trim().is_empty());
+    let mut sites = Vec::new();
+    let mut add_site = |s: &str| {
+        let s = s.trim();
+        if !s.is_empty()
+            && !sites
+                .iter()
+                .any(|prev: &String| prev.eq_ignore_ascii_case(s))
+        {
+            sites.push(s.to_owned());
         }
-        (Some(l), _) => Some(l.to_string()),
-        (None, Some(c)) => Some(c.to_string()),
-        (None, None) => None,
     };
+    if let Some(city) = named {
+        add_site(city);
+    }
+    if let Some(city) = p.locations_text.as_deref() {
+        if named.is_none() || !city.to_lowercase().ends_with(" locations") {
+            add_site(city);
+        }
+    }
+    if let Some(d) = detail.as_ref() {
+        for item in d.additional_locations.iter().flatten() {
+            if let Some(name) = item.as_str().or_else(|| item.get("descriptor")?.as_str()) {
+                add_site(name);
+            }
+        }
+    }
+    let country = detail
+        .as_ref()
+        .and_then(|d| d.country.as_ref()?.descriptor.as_deref());
+    if let Some(country) = country.filter(|s| !s.trim().is_empty()) {
+        if let Some(first) = sites.first_mut() {
+            if !crate::text::contains_word(&first.to_lowercase(), &country.to_lowercase()) {
+                first.push_str(", ");
+                first.push_str(country);
+            }
+        } else {
+            sites.push(country.to_string());
+        }
+    }
+    let location = (!sites.is_empty()).then(|| sites.join(" / "));
 
     Some(RawPost {
         source: SOURCE.into(),
@@ -223,6 +253,22 @@ mod tests {
         let p = to_post(&target(), "Acme", posting(), Some(detail), NOW).unwrap();
         assert_eq!(p.location.as_deref(), Some("Bengaluru, India"));
         assert_eq!(p.body, "Go & Kafka");
+    }
+
+    #[test]
+    fn india_can_be_an_additional_location() {
+        let mut listing = posting();
+        listing.locations_text = Some("3 Locations".into());
+        let detail = serde_json::from_value(serde_json::json!({
+            "location": "London",
+            "country": {"descriptor":"United Kingdom"},
+            "additionalLocations": ["Pune",{"descriptor":"Bengaluru"},"pune",null]
+        }))
+        .unwrap();
+        let post = to_post(&target(), "Acme", listing, Some(detail), NOW).unwrap();
+        let loc = post.location.unwrap();
+        assert_eq!(loc, "London, United Kingdom / Pune / Bengaluru");
+        assert!(crate::search::Search::india().in_country(&loc));
     }
 
     #[test]

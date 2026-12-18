@@ -147,6 +147,7 @@ function QueueView({ queue, reload }: { queue: CardT[]; reload: () => void }) {
 
 function RadarView({
   search,
+  years,
   editSearch,
   radar,
   status,
@@ -155,6 +156,7 @@ function RadarView({
   onChanged,
 }: {
   search: Bootstrap['search']
+  years: number | null
   editSearch: () => void
   radar: RadarPage
   status: Status
@@ -182,7 +184,7 @@ function RadarView({
         )}
       </div>
       <button onClick={editSearch} className="flex max-w-full items-center gap-2 text-left text-xs text-slate-300 hover:text-sky-200">
-        <span className="truncate">{searchLabel(search)}</span>
+        <span className="truncate">{searchLabel(search, years)}</span>
         <span className="shrink-0 text-sky-300">Edit search →</span>
       </button>
       {boards.filter((s) => s.rate_limited).map((s) => (
@@ -229,7 +231,11 @@ function RadarView({
             <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: 24 })}>
               See the last 24 hours
             </button>
-          ) : 'Widen the window or clear the filters.'}
+          ) : filters.hours < 168 ? (
+            <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: 168 })}>
+              See the last 7 days
+            </button>
+          ) : <button className="text-sky-300 hover:underline" onClick={editSearch}>Review search preferences</button>}
           {/* The region filter sits downstream of scoring, and scoring is where
               a location outside your profile quietly loses ten points and falls
               under the floor. Somewhere you never listed looks like somewhere
@@ -249,7 +255,7 @@ function RadarView({
       ) : (
         <ul className="-mx-3 divide-y divide-slate-900/70">
           {radar.items.map((c) => (
-            <RadarRow key={c.id} card={c} found={filters.time === 'found'} onChanged={onChanged} />
+            <RadarRow key={c.id} card={c} languages={search.languages} found={filters.time === 'found'} onChanged={onChanged} />
           ))}
         </ul>
       )}
@@ -453,6 +459,7 @@ export default function App() {
     ) : (
       <RadarView
         search={data.search}
+        years={data.profile_years}
         editSearch={() => go('search')}
         radar={data.radar}
         status={data.status}

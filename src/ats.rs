@@ -43,6 +43,7 @@ use crate::enrich::Facts;
 use crate::model::RawPost;
 use crate::settings::Settings;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 // ===================== the candidate =====================
 
@@ -66,6 +67,14 @@ pub struct Profile {
     /// Skills supported by a role or project outside the skills inventory.
     #[serde(default)]
     pub work_stack: Vec<String>,
+    #[serde(default)]
+    pub employment_stack: Vec<String>,
+    #[serde(default)]
+    pub project_stack: Vec<String>,
+    /// Upper bound from the merged date ranges of jobs mentioning each
+    /// language. A date range does not establish daily use of that language.
+    #[serde(default)]
+    pub role_months: BTreeMap<String, i64>,
 }
 
 impl Profile {
@@ -77,29 +86,32 @@ impl Profile {
     /// resume uses about itself.
     pub fn from_resume(text: &str, stated_years: Option<i64>) -> Profile {
         let hay = text.to_lowercase();
-        // Roles and level are read from the work, not from the word lists. A
-        // resume is two documents in one: a record of what you did, and an
-        // index of every word you want a keyword search to hit. Reading the
-        // whole thing turned one line — "Frontend: React, HTML5, CSS3" — into a
-        // claim to be a frontend engineer, and turned "St. Michael's Sr. Sec.
-        // School" into a claim to be senior. Both were scoring real postings.
-        let work = work_section(&hay);
+        let sections = resume_sections(&hay);
+        let work = &sections.employment;
+        let tenure = Tenure::read(work);
         let years = stated_years
-            .or_else(|| years_from_dates(&work))
-            .or_else(|| crate::enrich::years(&work).0);
-
+            .or(tenure.years)
+            .or_else(|| crate::enrich::years(work).0)
+            .or_else(|| crate::enrich::years(&sections.summary).0);
+        let mut roles = roles_from(work);
+        if roles.is_empty() {
+            roles = roles_from(&format!("{}\n{}", sections.summary, sections.projects));
+        }
+        let employment_stack = crate::tags::extract(work);
+        let project_stack = crate::tags::extract(&sections.projects);
+        let mut work_stack = employment_stack.clone();
+        work_stack.extend(project_stack.iter().cloned());
+        work_stack.sort();
+        work_stack.dedup();
         Profile {
-            // Told beats read; read beats guessed. Dates in the experience
-            // section are the most reliable thing on a resume — every one of
-            // them was written to be checked.
             years,
-            level: level_from(&work, years),
-            roles: roles_from(&work),
-            // Stack, though, comes from the whole document: the skills list is
-            // exactly where a resume names its technologies, and it is the one
-            // section that means what it says.
+            level: level_from(work, years),
+            roles,
             stack: crate::tags::extract(&hay),
-            work_stack: crate::tags::extract(&work),
+            employment_stack,
+            project_stack,
+            work_stack,
+            role_months: tenure.by_language,
         }
     }
 
@@ -125,94 +137,95 @@ impl Profile {
 
 // ===================== reading a resume =====================
 
-/// Headings whose section is a record of work.
-const WORK_HEADINGS: &[&str] = &[
-    "experience",
-    "work experience",
-    "professional experience",
-    "employment",
-    "employment history",
-    "career history",
-    "projects",
-    "personal projects",
-    "side projects",
-    "summary",
-    "profile",
-    "objective",
-    "about",
-    "about me",
-];
-
-/// Headings whose section is a list of words. Everything under one of these is
-/// a claim about vocabulary, not about what you have built — and for a school
-/// name or a skills index, reading it as experience is actively wrong.
-const WORDLIST_HEADINGS: &[&str] = &[
-    "skills",
-    "technical skills",
-    "core skills",
-    "key skills",
-    "technologies",
-    "tech stack",
-    "education",
-    "certifications",
-    "certification",
-    "courses",
-    "coursework",
-    "achievements",
-    "awards",
-    "honors",
-    "honours",
-    "interests",
-    "hobbies",
-    "publications",
-    "activities",
-    "references",
-    "languages",
-];
-
-/// `Some(true)` for a heading that opens a section about work, `Some(false)`
-/// for one that opens a list, `None` for an ordinary line.
-fn heading_kind(line: &str) -> Option<bool> {
-    let t = line.trim().trim_end_matches(':').trim().to_lowercase();
-    if t.is_empty() || t.len() > 32 {
-        return None;
-    }
-    if WORK_HEADINGS.contains(&t.as_str()) {
-        return Some(true);
-    }
-    if WORDLIST_HEADINGS.contains(&t.as_str()) {
-        return Some(false);
-    }
-    None
+#[derive(Default)]
+struct Sections {
+    employment: String,
+    projects: String,
+    summary: String,
 }
 
-/// The part of a resume that describes work.
-///
-/// Everything up to the first recognised heading is kept — that is the name and
-/// contact block, plus the summary people write before any heading at all — and
-/// after that each section is kept or dropped by its heading. A resume with no
-/// headings we recognise is returned whole: half a document is worse than a
-/// noisy one.
-fn work_section(resume: &str) -> String {
-    let mut keep = true;
-    let mut saw_heading = false;
-    let mut out = String::new();
-    for line in resume.lines() {
-        if let Some(is_work) = heading_kind(line) {
-            keep = is_work;
-            saw_heading = true;
-            continue;
-        }
-        if keep {
-            out.push_str(line);
-            out.push('\n');
-        }
+/// Dates and job levels come from employment. Project bullets still provide
+/// evidence for individual technologies. Accept inline "Skills: Go, Rust".
+fn resume_sections(text: &str) -> Sections {
+    enum Section {
+        Intro,
+        Jobs,
+        Projects,
+        Summary,
+        Other,
     }
-    if saw_heading {
-        out
+    use Section::*;
+    let mut current = Intro;
+    let mut sections = Sections::default();
+    let mut intro = String::new();
+    let mut has_jobs = false;
+    for line in text.lines() {
+        let line = line.trim().trim_start_matches('#').trim();
+        let (label, rest) = line.split_once(':').unwrap_or((line, ""));
+        let section = match label.trim() {
+            "experience"
+            | "professional experience"
+            | "work experience"
+            | "employment"
+            | "employment history"
+            | "work history"
+            | "career history"
+            | "relevant experience" => {
+                has_jobs = true;
+                Some(Jobs)
+            }
+            "projects" | "personal projects" | "side projects" | "key projects"
+            | "selected projects" | "academic projects" | "project experience" => Some(Projects),
+            "summary" | "professional summary" | "profile" | "objective" | "about" | "about me" => {
+                Some(Summary)
+            }
+            "skills"
+            | "technical skills"
+            | "core skills"
+            | "key skills"
+            | "technologies"
+            | "tech stack"
+            | "education"
+            | "certifications"
+            | "certification"
+            | "courses"
+            | "coursework"
+            | "achievements"
+            | "awards"
+            | "honors"
+            | "honours"
+            | "interests"
+            | "hobbies"
+            | "publications"
+            | "activities"
+            | "references"
+            | "languages"
+            | "programming languages" => Some(Other),
+            _ => None,
+        };
+        let content = if let Some(section) = section {
+            current = section;
+            rest
+        } else {
+            line
+        };
+        let dest = match current {
+            Intro => &mut intro,
+            Jobs => &mut sections.employment,
+            Projects => &mut sections.projects,
+            Summary => &mut sections.summary,
+            Other => continue,
+        };
+        dest.push_str(content);
+        dest.push('\n');
+    }
+    if !has_jobs {
+        // Plain text and many single-page résumés have no Experience heading.
+        sections.employment = intro;
     } else {
-        resume.to_string()
+        sections.summary.push_str(&intro);
     }
+    sections
 }
 
 const MONTHS: &[&str] = &[
@@ -259,56 +272,65 @@ fn dates_on(line: &str) -> (Vec<i64>, bool) {
     let l = line.to_lowercase();
     let ongoing = ["present", "current", "now", "till date", "to date"]
         .iter()
-        .any(|w| l.contains(w));
+        .any(|w| crate::text::contains_word(&l, w));
     (out, ongoing)
 }
 
-/// Total professional experience, from the date ranges in the work section.
-///
-/// This exists because the number matters more than anything else in the
-/// assessment and a resume almost never states it: it states the dates and
-/// expects you to subtract. Ranges are merged before they are summed, so a
-/// project running alongside a job is not counted twice, and gaps between jobs
-/// are not counted at all.
-///
-/// Reading only the work section is load-bearing rather than tidy: a degree is
-/// four years of dates sitting right underneath the jobs, and counting it would
-/// have added four years of professional experience to every new graduate.
-fn years_from_dates(work: &str) -> Option<i64> {
-    let today = today_index();
-    let mut spans: Vec<(i64, i64)> = Vec::new();
+#[derive(Default)]
+struct Tenure {
+    years: Option<i64>,
+    by_language: BTreeMap<String, i64>,
+}
 
-    for line in work.lines() {
-        let (dates, ongoing) = dates_on(line);
-        let span = match (dates.first(), dates.last(), ongoing) {
-            (Some(&a), Some(&b), _) if b > a => (a, b),
-            (Some(&a), _, true) => (a, today),
-            _ => continue,
-        };
-        // A range longer than fifteen years is a misparse, not a career.
-        if span.1 - span.0 <= 15 * 12 && span.1 <= today + 1 {
-            spans.push(span);
+impl Tenure {
+    fn read(work: &str) -> Self {
+        let today = today_index();
+        let mut jobs: Vec<((i64, i64), String)> = Vec::new();
+        for line in work.lines() {
+            let (dates, ongoing) = dates_on(line);
+            let span = match dates.as_slice() {
+                [a, b] if b > a => Some((*a, *b)),
+                [a] if ongoing && *a <= today => Some((*a, today)),
+                _ => None,
+            };
+            if let Some(range) = span.filter(|(a, b)| b - a <= 15 * 12 && *b <= today + 1) {
+                jobs.push((range, String::new()));
+            }
+            if let Some((_, body)) = jobs.last_mut() {
+                body.push_str(line);
+                body.push('\n');
+            }
+        }
+        if jobs.is_empty() {
+            return Self::default();
+        }
+        let months = merged_months(jobs.iter().map(|(range, _)| *range).collect());
+        let mut by_language: BTreeMap<String, Vec<(i64, i64)>> = BTreeMap::new();
+        for (range, body) in jobs {
+            for tag in crate::tags::languages(&crate::tags::extract(&body)) {
+                by_language.entry(tag).or_default().push(range);
+            }
+        }
+        Self {
+            years: Some((months + 6) / 12),
+            by_language: by_language
+                .into_iter()
+                .map(|(tag, ranges)| (tag, merged_months(ranges)))
+                .collect(),
         }
     }
-    if spans.is_empty() {
-        return None;
-    }
+}
 
-    spans.sort();
-    let mut months = 0i64;
-    let mut cur = spans[0];
-    for s in spans.into_iter().skip(1) {
-        if s.0 <= cur.1 {
-            cur.1 = cur.1.max(s.1);
-        } else {
-            months += cur.1 - cur.0;
-            cur = s;
-        }
+/// Overlapping positions count once. Gaps never count towards tenure.
+fn merged_months(mut spans: Vec<(i64, i64)>) -> i64 {
+    spans.sort_unstable();
+    let mut end = 0;
+    let mut months = 0;
+    for (start, stop) in spans {
+        months += (stop - start.max(end)).max(0);
+        end = end.max(stop);
     }
-    months += cur.1 - cur.0;
-
-    let years = (months as f64 / 12.0).round() as i64;
-    (years > 0).then_some(years)
+    months
 }
 
 /// The disciplines a resume actually demonstrates, strongest first.
@@ -333,7 +355,7 @@ fn roles_from(work: &str) -> Vec<String> {
     scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
     let top = scored.first().map(|(_, n)| *n).unwrap_or(0);
-    let floor = (top / 3).max(1);
+    let floor = top.div_ceil(3).max(1);
     scored
         .into_iter()
         .filter(|(_, n)| *n >= floor)
@@ -361,7 +383,16 @@ fn level_from(work: &str, years: Option<i64>) -> Option<String> {
     let claimed = crate::enrich::LEVELS
         .iter()
         .rev()
-        .find(|l| crate::enrich::level_matches(work, l))
+        .find(|l| {
+            work.lines().any(|line| {
+                let title = line.split([',', '|']).next().unwrap_or_default().trim();
+                let title = title.split(". ").next().unwrap_or_default();
+                !title.starts_with(['•', '-'])
+                    && title.split_whitespace().count() <= 12
+                    && crate::enrich::engineering_title(title)
+                    && crate::enrich::level_matches(title, l)
+            })
+        })
         .copied();
 
     match (from_years, claimed) {
@@ -505,7 +536,7 @@ pub fn assess(
     let mut met: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
 
-    let stack = stack_fit(profile, facts, post, &mut met, &mut missing);
+    let (stack, check) = stack_fit(profile, facts, post, &mut met, &mut missing);
     let years = years_fit(profile, facts, &mut met, &mut missing);
     let role = role_fit(profile, facts, &mut met, &mut missing);
     let level = level_fit(profile, facts, &mut met, &mut missing);
@@ -541,8 +572,30 @@ pub fn assess(
     let score =
         ((sum / total.max(1.0)) * 100.0 * relevance_factor(&dimensions, blind)).clamp(0.0, 100.0);
 
+    // Keep an explicitly sought language visible even when the résumé
+    // doesn't establish a specific duration. Flag it for review.
+    let check = check.or_else(|| {
+        post.body.trim().is_empty().then(|| {
+            "Only the title and location are available. Check the full requirements.".into()
+        })
+    });
+    let score = if check.is_some() {
+        score.min(71.)
+    } else {
+        score
+    };
     let verdict = verdict_for(score, &dimensions, blind, facts.years_min.is_some());
-    let reason = reason_for(verdict, &dimensions, &missing, blind);
+    let mut reason = reason_for(verdict, &dimensions, &missing, blind);
+    if let Some(note) = check {
+        reason = format!("{note} {reason}");
+    }
+    // Keep score sorting consistent with the experience and discipline limits.
+    let score = score.min(match verdict {
+        Verdict::Apply => 100.,
+        Verdict::Stretch => 71.,
+        Verdict::Reach => 54.,
+        Verdict::Skip => 34.,
+    });
 
     Assessment {
         score,
@@ -594,6 +647,38 @@ struct Requirements {
     required: Vec<String>,
     preferred: Vec<String>,
     alternatives: Vec<Vec<String>>,
+    language_years: BTreeMap<String, i64>,
+}
+
+/// Only attach years when a language directly follows the duration.
+/// "3 years of software engineering. Rust preferred" is a general minimum.
+fn language_duration(line: &str) -> Option<(String, i64)> {
+    let tail = line.split_once("year").or_else(|| line.split_once("yr"))?.1;
+    let tail = tail.strip_prefix('s').unwrap_or(tail);
+    let mut words = tail
+        .split_whitespace()
+        .map(|w| w.trim_matches([',', '.', '(', ')', '\'', '’', ':']));
+    let first = words.find(|w| {
+        !matches!(
+            *w,
+            "" | "of"
+                | "in"
+                | "with"
+                | "using"
+                | "experience"
+                | "production"
+                | "professional"
+                | "hands-on"
+                | "working"
+                | "writing"
+                | "commercial"
+        )
+    })?;
+    let language = crate::tags::languages(&crate::tags::extract(first))
+        .into_iter()
+        .next()?;
+    let n = crate::enrich::years(line).0?;
+    (n > 0).then_some((language, n))
 }
 
 impl Requirements {
@@ -641,6 +726,16 @@ impl Requirements {
                     req.alternatives.push(languages);
                 }
             }
+            if kind != Preferred {
+                for bit in line.split(',') {
+                    if let Some((language, years)) = language_duration(bit) {
+                        req.language_years
+                            .entry(language)
+                            .and_modify(|n| *n = (*n).max(years))
+                            .or_insert(years);
+                    }
+                }
+            }
             if !structured {
                 match kind {
                     Preferred => req.preferred.extend(crate::tags::extract(line)),
@@ -654,15 +749,15 @@ impl Requirements {
 }
 
 /// A language named in the job title is stronger evidence than an incidental
-/// mention. A skill backed by work or a project gets full credit. With only a
-/// skills inventory available we avoid inferring differences in proficiency.
+/// mention. Use the strongest evidence among alternatives. Skills listed
+/// without an example still count, especially for a language transition.
 fn stack_fit(
     p: &Profile,
     f: &Facts,
     post: &RawPost,
     met: &mut Vec<String>,
     missing: &mut Vec<String>,
-) -> Dimension {
+) -> (Dimension, Option<String>) {
     let req = Requirements::read(post, f);
     let title = crate::tags::extract(&post.title);
     let mut wanted = if !f.must_have.is_empty() && !req.required.is_empty() {
@@ -679,8 +774,12 @@ fn stack_fit(
     let mut earned = 0.0;
     let mut required = 0;
     let mut matched_required = 0;
-    let mut demonstrated = 0;
+    let mut employment = Vec::new();
+    let mut projects = Vec::new();
+    let mut inventory = Vec::new();
+    let mut review = None;
     let mut counted = Vec::new();
+    let mut optional_bonus: f64 = 0.0;
     for tech in &wanted {
         if counted.contains(tech) {
             continue;
@@ -699,7 +798,13 @@ fn stack_fit(
             .unwrap_or_else(|| vec![tech.clone()]);
         counted.extend(choices.clone());
         let in_title = choices.iter().any(|t| title.contains(t));
-        let is_required = in_title || choices.iter().any(|t| req.required.contains(t));
+        let minimum = choices
+            .iter()
+            .filter_map(|t| req.language_years.get(t))
+            .max()
+            .copied();
+        let is_required =
+            in_title || minimum.is_some() || choices.iter().any(|t| req.required.contains(t));
         let optional = !is_required && choices.iter().all(|t| req.preferred.contains(t));
         let base = if crate::tags::is_language(tech) {
             2.0
@@ -717,22 +822,74 @@ fn stack_fit(
                 1.0
             };
         required += usize::from(is_required);
-        let supported = choices.iter().find(|t| p.work_stack.contains(t));
-        if let Some(skill) = supported.or_else(|| choices.iter().find(|t| p.has(t))) {
+        let evidence = |skill: &String| {
+            if p.employment_stack.contains(skill) {
+                3
+            } else if p.project_stack.contains(skill) || p.work_stack.contains(skill) {
+                2
+            } else if p.has(skill) {
+                1
+            } else {
+                0
+            }
+        };
+        let Some(skill) = choices
+            .iter()
+            .max_by_key(|s| (evidence(s), p.role_months.get(*s).copied().unwrap_or(0)))
+        else {
+            continue;
+        };
+        let strength = evidence(skill);
+        if strength == 0 {
+            if !optional {
+                possible += weight;
+                let label = choices.join(" or ");
+                if is_required && crate::tags::is_language(tech) {
+                    review.get_or_insert_with(|| format!("The résumé does not mention {label}."));
+                }
+                missing.push(label);
+            }
+            continue;
+        }
+        let mut credit = match strength {
+            3 => {
+                employment.push(skill.clone());
+                1.0
+            }
+            2 => {
+                projects.push(skill.clone());
+                0.93
+            }
+            _ => {
+                inventory.push(skill.clone());
+                0.82
+            }
+        };
+        if let Some(years) = minimum {
+            let months = p.role_months.get(skill).copied();
+            if months.is_none_or(|m| m < years * 12) {
+                let detail = match months {
+                    Some(m) => format!("Your dated jobs mentioning {skill} span {m} months."),
+                    None => format!("The résumé lists {skill} without dated work in it."),
+                };
+                review.get_or_insert_with(|| {
+                    format!(
+                        "Check the {years}-year {} requirement. {detail}",
+                        choices.join(" or ")
+                    )
+                });
+                credit *= 0.80;
+            }
+        }
+        // Optional technologies can help. Missing them can never lower fit.
+        if optional {
+            optional_bonus += weight * credit;
+        } else {
             possible += weight;
             matched_required += usize::from(is_required);
-            demonstrated += usize::from(supported.is_some());
-            earned += weight
-                * if supported.is_some() || p.work_stack.is_empty() {
-                    1.0
-                } else {
-                    0.85
-                };
-            met.push(skill.clone());
-        } else if !optional {
-            possible += weight;
-            missing.push(choices.join(" or "));
+            earned += weight * credit;
         }
+        met.push(skill.clone());
     }
     let mut note = if possible == 0.0 && !wanted.is_empty() {
         "only optional skills listed".to_string()
@@ -745,19 +902,29 @@ fn stack_fit(
     } else {
         format!("{} technologies matched", met.len())
     };
-    if demonstrated > 0 {
-        note.push_str(&format!(" · {demonstrated} in work or projects"));
+    for (label, list) in [
+        ("Jobs", employment),
+        ("Projects", projects),
+        ("Skills list", inventory),
+    ] {
+        if !list.is_empty() {
+            note.push_str(&format!(" · {label} · {}", list.join(", ")));
+        }
     }
-    Dimension {
-        name: "stack".into(),
-        fit: if possible > 0.0 {
-            earned / possible
-        } else {
-            0.5
+    (
+        Dimension {
+            name: "stack".into(),
+            fit: if possible > 0.0 {
+                (earned + optional_bonus.min(possible * 0.1)) / possible
+            } else {
+                0.5 + optional_bonus.min(0.15)
+            }
+            .min(1.0),
+            weight: W_STACK,
+            note,
         },
-        weight: W_STACK,
-        note,
-    }
+        review,
+    )
 }
 
 /// Are you experienced enough for it?
@@ -1128,7 +1295,14 @@ mod tests {
     fn candidate() -> Profile {
         Profile {
             years: Some(3),
-            work_stack: vec![],
+            work_stack: ["Go", "Postgres", "Kafka", "Docker"]
+                .map(String::from)
+                .to_vec(),
+            employment_stack: ["Go", "Postgres", "Kafka", "Docker"]
+                .map(String::from)
+                .to_vec(),
+            project_stack: vec![],
+            role_months: BTreeMap::new(),
             level: Some("mid".into()),
             roles: vec!["backend".into()],
             stack: vec![
@@ -1151,6 +1325,80 @@ mod tests {
             stack: stack.iter().map(|s| s.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_dated_job_project_and_skill_list_provide_different_evidence() {
+        let p = Profile::from_resume(
+            "Experience\nBackend Engineer II, Jan 2022 - Jan 2024\nBuilt services in Go and Kafka.\n\
+            Engineer, Jan 2023 - Jan 2025\nDesigned Golang APIs.\n\
+            Projects\nRust web service June 2015 - August 2022\n\
+            Technical skills: Go, Rust, C++17\nEducation\nSchool 2018-2021",None);
+        assert_eq!(p.years, Some(3));
+        assert_eq!(p.role_months["Go"], 36);
+        assert_eq!(p.level.as_deref(), Some("mid"));
+        assert!(p.project_stack.contains(&"Rust".into()));
+        assert!(!p.work_stack.contains(&"C++".into()));
+        let evaluate = |lang: &str, description: &str| {
+            let job = post(
+                &format!("{lang} Backend Engineer"),
+                description,
+                "Bengaluru",
+            );
+            assess(&p, &crate::enrich::heuristic(&job), &job, &settings(), None)
+        };
+        let general = "3 years of software engineering experience. Required: Kafka.";
+        let go = evaluate("Go", general);
+        let rust = evaluate("Rust", general);
+        let cpp = evaluate("C++", general);
+        assert!(
+            go.score > rust.score && rust.score > cpp.score,
+            "{go:?} {rust:?} {cpp:?}"
+        );
+        assert_eq!(cpp.verdict.as_deref(), Some("apply"));
+        assert!(cpp.dimensions[0].note.contains("Skills list · C++"));
+        let specific = evaluate("Rust", "3 years of production Rust required. Kafka.");
+        assert_eq!(specific.verdict.as_deref(), Some("stretch"));
+        assert!(specific.reason.contains("3-year Rust"));
+        assert!(specific.met.contains(&"Rust".into()));
+        let alternative = evaluate(
+            "Backend",
+            "Required: 3 years of experience with Rust or Go. Kafka.",
+        );
+        assert_eq!(
+            alternative.verdict.as_deref(),
+            Some("apply"),
+            "{alternative:?}"
+        );
+        assert!(alternative.met.contains(&"Go".into()));
+        assert!(!alternative.missing.contains(&"Rust".into()));
+        let title_only = evaluate("Go", "");
+        assert_ne!(title_only.verdict.as_deref(), Some("apply"));
+    }
+
+    #[test]
+    fn a_minimum_for_a_specific_language_is_separate_from_total_years() {
+        let profile = Profile::from_resume(
+            "Work Experience\nBackend Engineer Jan 2021 - Jan 2023\nPython and Kafka\n\
+             Backend Engineer Jan 2023 - Jan 2024\nGo and Kafka\nSkills: Rust, C++, Python, Go",
+            None,
+        );
+        let job = post(
+            "Golang Backend Engineer",
+            "3+ years of experience in Go. Kafka required.",
+            "Pune",
+        );
+        let a = assess(
+            &profile,
+            &crate::enrich::heuristic(&job),
+            &job,
+            &settings(),
+            None,
+        );
+        assert_eq!(profile.years, Some(3));
+        assert!(a.reason.contains("12 months"), "{a:?}");
+        assert_ne!(a.verdict.as_deref(), Some("apply"));
+        assert!(language_duration("3 years of engineering experience using rust").is_none());
     }
 
     #[test]

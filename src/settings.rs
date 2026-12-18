@@ -262,7 +262,7 @@ fn def_stack_policy() -> String {
 }
 
 /// The newest set of one-time corrections. See `Settings::migrate`.
-pub const CURRENT_VERSION: i64 = 2;
+pub const CURRENT_VERSION: i64 = 3;
 
 /// Whether every entry names a place inside one country.
 ///

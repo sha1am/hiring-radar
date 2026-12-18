@@ -45,6 +45,7 @@ class Boards(BaseHTTPRequestHandler):
         if self.path.startswith("/search?"):
             query = parse_qs(urlsplit(self.path).query)
             assert query["location"] == ["India"]
+            assert query["sortBy"] == ["DD"] and query["f_TPR"] == ["r3600"]
             SEARCHES.append(query["keywords"][0])
             return self.reply({}, 429 if len(SEARCHES) == 1 else 200)
         if self.path.startswith("/wday/"):
@@ -200,7 +201,7 @@ def exercise(folder, boards):
                 calls = [p for p in DETAILS if "/acme/" in p]
                 assert len(calls) <= 8 and calls[0].endswith("/R99"), calls
                 assert guest["next_run"] >= started + 7200
-            defaults = {"countries": ["IN"], "languages": ["C++", "Go", "Rust"]}
+            defaults = {"countries": ["IN"], "languages": ["C++", "Go", "Rust"], "experience": "profile"}
             assert request("/api/search")["search"] == defaults
             assert state["search"] == defaults
             if boot == 1:
@@ -210,6 +211,30 @@ def exercise(folder, boards):
                 assert not request("/api/radar?time=found")["items"]
                 request("/api/search", json.dumps(defaults))
                 assert len(request("/api/radar?time=found")["items"]) == expected
+            if boot == 2:
+                # A résumé change immediately updates visible jobs and scores.
+                headers["Content-Type"] = "multipart/form-data; boundary=radarfixture"
+                text = ("Experience\nBackend Engineer Jan 2021 - Jan 2024\n"
+                        "Built high volume services in Go with Kafka, PostgreSQL, Kubernetes, "
+                        "distributed systems and secure transaction processing. "
+                        "Designed and deployed backend APIs at scale.\nSkills: Go, Rust, C++")
+                request("/api/settings/resume", '--radarfixture\r\nContent-Disposition: form-data; '
+                        'name="text"\r\n\r\n' + text + '\r\n--radarfixture--\r\n')
+                search = request("/api/search")
+                assert search["profile"]["years"] == 3 and search["profile"]["role_months"]["Go"] == 36
+                assert "Rust" not in search["profile"]["employment_stack"]
+                assert len(request("/api/radar?time=found")["items"]) == 5
+                headers["Content-Type"] = "application/json"
+                request("/api/search", json.dumps(dict(defaults, experience="stated")))
+                stated = request("/api/radar?time=found")["items"]
+                assert len(stated) == 2 and all(r["company"] == "Overflow" for r in stated)
+                request("/api/search", json.dumps(dict(defaults, experience="all")))
+                assert len(request("/api/radar?time=found")["items"]) == 6
+                request("/api/settings/resume/clear", "{}")
+                cleared = request("/api/radar?time=found")["items"]
+                assert all(not r["dimensions"] and not r["verdict"] for r in cleared)
+                request("/api/radar/dismiss", json.dumps([cleared[0]["id"]]))
+                assert len(request("/api/radar?time=found")["items"]) == 5
             assert guest["rate_limited"] == (boot < 2)
             assert SEARCHES == ["C++ engineer", "Golang engineer"][:1 + int(boot == 2)], SEARCHES
         finally:

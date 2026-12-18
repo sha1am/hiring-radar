@@ -164,6 +164,7 @@ export interface OutboxPage {
 }
 
 export interface Search {
+  experience: 'profile' | 'stated' | 'all'
   countries: string[]
   languages: string[]
 }
@@ -177,6 +178,7 @@ export interface SearchOptions {
 }
 
 export interface Bootstrap {
+  profile_years: number | null
   search: Search
   status: Status
   queue: Card[]
@@ -256,6 +258,9 @@ export interface Settings {
     roles: string[]
     stack: string[]
     work_stack: string[]
+    employment_stack: string[]
+    project_stack: string[]
+    role_months: Record<string, number>
   }
 }
 

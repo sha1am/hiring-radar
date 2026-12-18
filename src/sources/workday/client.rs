@@ -73,6 +73,10 @@ pub struct Detail {
     pub job_req_id: Option<String>,
     #[serde(default)]
     pub country: Option<Country>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub additional_locations: Option<Vec<serde_json::Value>>,
 }
 
 #[derive(Deserialize, Debug, Clone)]

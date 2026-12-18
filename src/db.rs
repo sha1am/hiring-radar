@@ -186,17 +186,30 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     }
     // Restrict the radar before sorting/limiting. Keep the original rows so a
     // change of scope takes effect immediately, including on a warm database.
+    let mut tx = pool.begin().await?;
+    sqlx::query("DROP VIEW IF EXISTS matching_candidates")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query(
-        "CREATE VIEW IF NOT EXISTS matching_candidates AS SELECT c.* FROM candidates c
+        "CREATE VIEW matching_candidates AS SELECT c.* FROM candidates c
          WHERE (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
                 OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
                            AND instr(c.countries, ','||value||',') > 0))
            AND (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='language')
                 OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
-                           AND instr(c.tags, ','||value||',') > 0))",
+                           AND instr(c.tags, ','||value||',') > 0))
+           AND NOT EXISTS (
+               SELECT 1 FROM search_filters WHERE kind IN ('profile','stated')
+               AND (c.years_min > CAST(value AS INTEGER) OR c.years_max < CAST(value AS INTEGER)
+                  OR (c.years_min IS NULL AND c.years_max IS NULL AND (
+                     kind='stated' OR (c.level IN ('principal','staff','manager') AND CAST(value AS INTEGER)<5)
+                     OR (c.level='intern' AND CAST(value AS INTEGER)>=2)
+                  )))
+           )",
     )
-    .execute(&pool)
+    .execute(&mut *tx)
     .await?;
+    tx.commit().await?;
     backfill_search(&pool).await?;
     Ok(pool)
 }
@@ -321,7 +334,9 @@ pub async fn load_settings(pool: &SqlitePool) -> anyhow::Result<Option<crate::se
 }
 
 pub async fn save_settings(pool: &SqlitePool, s: &crate::settings::Settings) -> anyhow::Result<()> {
+    use crate::search::Experience;
     let json = serde_json::to_string(s)?;
+    let profile = crate::ats::Profile::from_resume(&s.resume, s.years_experience);
     let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO settings (id, json, updated_at) VALUES (1, ?, ?)
@@ -334,6 +349,21 @@ pub async fn save_settings(pool: &SqlitePool, s: &crate::settings::Settings) -> 
     sqlx::query("DELETE FROM search_filters")
         .execute(&mut *tx)
         .await?;
+    if let Some(years) = profile
+        .years
+        .filter(|_| s.search.experience != Experience::All)
+    {
+        let mode = if s.search.experience == Experience::Stated {
+            "stated"
+        } else {
+            "profile"
+        };
+        sqlx::query("INSERT INTO search_filters(kind,value) VALUES(?,?)")
+            .bind(mode)
+            .bind(years.to_string())
+            .execute(&mut *tx)
+            .await?;
+    }
     for (kind, values) in [
         ("country", &s.search.countries),
         ("language", &s.search.languages),
@@ -1748,6 +1778,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["old", "first"]
         );
+    }
+
+    #[tokio::test]
+    async fn experience_limits_apply_to_all_three_languages_before_ranking() {
+        let (_serial, pool) = fixture().await;
+        let mut s = india_only();
+        s.search = crate::search::Search::india();
+        s.resume =
+            "Experience\nBackend Engineer in Go, 3 years of experience\nSkills: Go, C++, Rust"
+                .into();
+        for (key, tag, min, max, level) in [
+            ("rust", "Rust", Some(2), Some(4), "mid"),
+            ("go", "Go", Some(3), None, "mid"),
+            ("cpp", "C++", None, None, "mid"),
+            ("above", "Go", Some(5), None, "senior"),
+            ("below", "C++", Some(0), Some(1), "junior"),
+            ("staff", "Rust", None, None, "staff"),
+            ("other", "Java", Some(3), None, "mid"),
+        ] {
+            insert_at(pool, key, "Pune", "scored").await;
+            sqlx::query("UPDATE candidates SET tags=?,years_min=?,years_max=?,level=? WHERE urn=?")
+                .bind(format!(",{tag},"))
+                .bind(min)
+                .bind(max)
+                .bind(level)
+                .bind(key)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        save_settings(pool, &s).await.unwrap();
+        let window = RadarWindow::new(24, true);
+        let rows = recent_filtered(pool, window, &RadarFilter::default(), 10)
+            .await
+            .unwrap();
+        assert_eq!(
+            rows.iter().map(|r| r.urn.as_str()).collect::<Vec<_>>(),
+            ["cpp", "go", "rust"]
+        );
+        assert_eq!(eligible(pool).await.unwrap().len(), 3);
+        s.search.experience = crate::search::Experience::Stated;
+        save_settings(pool, &s).await.unwrap();
+        assert_eq!(recent_count(pool, window).await.unwrap(), 2);
+        s.years_experience = Some(5);
+        save_settings(pool, &s).await.unwrap();
+        assert_eq!(recent_count(pool, window).await.unwrap(), 2);
+        s.search.experience = crate::search::Experience::All;
+        save_settings(pool, &s).await.unwrap();
+        assert_eq!(recent_count(pool, window).await.unwrap(), 6);
     }
 
     #[tokio::test]

@@ -14,8 +14,10 @@ Those jobs do not trigger first-hour alerts.
 Use **Found → 1h** to see everything the crawler first picked up in the past
 hour, including Workday and LinkedIn listings that only supply a date. An older
 posting can appear here when its board is first scanned. The row shows the
-source date alongside the discovery time. Open **Job details** for an available
-summary or excerpt. The selected time range and filters are bookmarkable.
+source date alongside the discovery time. Open **Job details** to read the full description when available,
+mark an application or dismiss a job. Marking a job as applied only updates
+your tracker. Bulk dismissal uses the IDs visible at the start of confirmation,
+so newly arriving openings survive. Time ranges and filters are bookmarkable.
 
 ### Search and résumé matching
 
@@ -25,6 +27,14 @@ matches any selected country and its title or description mentions any selected
 language. Remote jobs need a country or recognized place. Clear a group to
 remove its search restriction. The corresponding older location or stack rules
 in Settings then apply. Changing Search keeps the retained jobs available.
+
+**Match my experience** compares the stated minimum and maximum with your
+years in Settings or the years calculated from your résumé. A three-year
+profile can match a 2–4 year role or a 3+ year role. Jobs without a number
+stay visible with a “Years not stated” label, except for clear seniority
+mismatches. Choose **Only matching stated requirements** to hide those
+listings too, or **All experience levels** to review all retained matches.
+Without a known experience level the filter waits for a résumé or a value in Settings.
 
 LinkedIn guest searches rotate through the selected country and language
 combinations. With both groups cleared, custom queries resume. Workday uses
@@ -171,6 +181,9 @@ three minutes plus crawl time and up to 30 seconds of jitter. Workday runs on
 a 30-minute interval. Completed employer boards appear while slower boards are
 still scanning. Workday retries a temporary page failure once and prioritizes
 target roles and locations for its eight description requests per employer.
+Later scans use this same allowance for relevant listings with missing details,
+up to three failed requests per job. Recovered openings keep the original
+discovery time. A recovered description never triggers a second application alert.
 
 LinkedIn guest search rotates through one query every ten minutes plus jitter.
 After HTTP 429 it waits 15, 30, then 60 minutes for consecutive limits, or
@@ -267,18 +280,23 @@ nobody is hired for a frontend role because they live in the right city.
 Languages carry twice the weight of other technologies. Within that comparison,
 a skill mentioned in the title has twice its usual weight, a required skill
 has 1.5 times its weight and an optional skill has 0.3 times its weight.
-A matched skill in work or projects gets full credit. A match confined to a
-skills list gets 85% when the résumé also contains work evidence. A listing
-that explicitly accepts Go or Rust needs only one of those languages. Optional
-skills never appear as gaps. Experience shortfalls and related roles receive
-partial credit.
+Employment evidence receives full credit, projects receive 93% and a listed
+skill receives 82%. An explicit choice such as Go or Rust uses the strongest
+matching language. Optional skills only add a small bonus. Search preferences
+control visibility independently of the score and the instant alert list.
 
-Out of it comes a verdict — apply, stretch, reach, skip — which is allowed to
-disagree with the number: a posting can score 91 and still be a stretch because
-you are two years short. Every row can show its working, dimension by dimension,
-with what you meet and what you are missing. Aggregated across the board, the
-missing list answers "what should I learn next", which is a better question than
-"what should I apply to".
+If a job requires a specific duration in a language, the scorer checks dated
+jobs that mention it. Their combined duration is an estimate and overlapping
+months count once. A three-year role with Rust in its stack can be an Apply
+match for someone with three years of experience and Rust under Skills.
+When the posting specifically asks for three years **in Rust**, a résumé
+without that dated evidence gets a reminder to verify the requirement.
+The job stays visible when its overall experience range fits.
+
+The recommendation limits the final score. Stretch tops out at 71, Reach at
+54 and Skip at 34. Title-only listings and unverified language durations
+receive at most Stretch until the evidence supports a stronger match.
+Open Job details to see the evidence, gaps and weighted breakdown.
 
 Scoring itself is arithmetic — no call, no waiting — so the number on the card is
 the number the release engine acted on and you can reproduce it by hand. What a

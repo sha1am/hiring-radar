@@ -170,9 +170,14 @@ impl Workday {
                 if history.is_some() && !relevant {
                     continue;
                 }
+                let multiple = p
+                    .locations_text
+                    .as_deref()
+                    .is_some_and(|l| l.to_ascii_lowercase().ends_with(" locations"));
                 let rank = (
                     country,
                     relevant,
+                    multiple,
                     history.is_none(),
                     language,
                     target,

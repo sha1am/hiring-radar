@@ -496,6 +496,7 @@ pub struct SettingsDto {
 #[derive(Serialize, Debug)]
 pub struct Bootstrap {
     pub search: crate::search::Search,
+    pub profile_years: Option<i64>,
     pub status: StatusDto,
     pub queue: Vec<CardDto>,
     pub radar: RadarPage,
@@ -524,6 +525,7 @@ async fn bootstrap(
     let window = radar_window(&q, &live);
     Ok(Json(Bootstrap {
         search: live.search.clone(),
+        profile_years: st.profile().await.years,
         status: status_dto(&st, window).await,
         queue: db::active(&st.pool)
             .await

@@ -47,6 +47,8 @@ pub struct Categories {
     #[serde(default)]
     pub location: Option<String>,
     #[serde(default)]
+    pub all_locations: Option<Vec<String>>,
+    #[serde(default)]
     pub team: Option<String>,
 }
 

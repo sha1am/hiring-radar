@@ -8,12 +8,26 @@ use serde::{Deserialize, Serialize};
 pub struct Search {
     pub countries: Vec<String>,
     pub languages: Vec<String>,
+    #[serde(default)]
+    pub experience: Experience,
+}
+
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Experience {
+    /// Accept plausible openings that omit a minimum.
+    #[default]
+    Profile,
+    /// Only openings that give an explicit range or minimum.
+    Stated,
+    All,
 }
 
 impl Search {
     pub fn india() -> Self {
         Self {
             countries: vec!["IN".into()],
+            experience: Experience::Profile,
             languages: vec!["C++".into(), "Go".into(), "Rust".into()],
         }
     }

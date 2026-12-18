@@ -99,6 +99,18 @@ const TECH: &[(&str, &str)] = &[
     ("graphql", "GraphQL"),
     ("grpc", "gRPC"),
     ("rest api", "REST"),
+    ("rest apis", "REST"),
+    ("sql", "SQL"),
+    ("ci/cd", "CI/CD"),
+    ("linux", "Linux"),
+    ("rbac", "RBAC"),
+    ("concurrency", "Concurrency"),
+    ("goroutines", "Concurrency"),
+    ("multithreading", "Concurrency"),
+    ("pandas", "Pandas"),
+    ("numpy", "NumPy"),
+    ("django rest framework", "DRF"),
+    ("drf", "DRF"),
     ("restful", "REST"),
     ("machine learning", "ML"),
     ("deep learning", "ML"),
@@ -134,6 +146,13 @@ const GO_COMPANIONS: &[&str] = &[
     "go is required",
     "go required",
     "go experience",
+    "production go",
+    "go development",
+    "go code",
+    "go concurrency",
+    "go applications",
+    "go api",
+    "go apis",
 ];
 
 /// Extract the technologies a post mentions, as canonical labels.
@@ -154,23 +173,25 @@ pub fn extract(text: &str) -> Vec<String> {
     // Go, carefully.
     if !out.iter().any(|t| t == "Go") {
         let hay = hay
+            .replace("ready to go", " ")
+            .replace("go to market", " ")
             .replace("go-to", " ")
             .replace("go-getter", " ")
             .replace("go-live", " ");
         let go_word = contains_word(&hay, "go");
         let companion = GO_COMPANIONS.iter().any(|c| contains_word(&hay, c));
         let list_item = hay
-            .split([',', '/', '|', '(', ')', ':', ';', '.', '\n'])
+            .split([',', '/', '|', '(', ')', ':', ';', '.', '\n', '–', '—', '-'])
             .any(|part| part.trim() == "go");
-        let alongside_language = go_word
-            && out.iter().filter(|s| is_language(s)).any(|s| {
+        let alongside_tech = go_word
+            && out.iter().any(|s| {
                 let name = s.to_lowercase();
-                ["and", "or"].iter().any(|word| {
+                ["and", "or", "&"].iter().any(|word| {
                     contains_word(&hay, &format!("go {word} {name}"))
                         || contains_word(&hay, &format!("{name} {word} go"))
                 })
             });
-        if go_word && (companion || list_item || alongside_language) {
+        if go_word && (companion || list_item || alongside_tech) {
             out.push("Go".to_string());
         }
     }
@@ -324,6 +345,12 @@ mod tests {
         assert!(extract("Cloud engineer ready to go").is_empty());
         assert!(extract("Work with go-to-market teams in go-live support").is_empty());
         assert_eq!(extract("Go-based services"), ["Go"]);
+        assert_eq!(extract("Go and Kafka"), ["Go", "Kafka"]);
+        assert_eq!(extract("Backend Engineer – Go"), ["Go"]);
+        assert_eq!(
+            extract("Ready to go and Kubernetes certified"),
+            ["Kubernetes"]
+        );
         assert!(extract("Engineer working with Go or Rust").contains(&"Go".into()));
     }
 

@@ -353,6 +353,8 @@ const ROLE_RULES: &[(&str, &[&str])] = &[
             "api engineer",
             "distributed systems",
             "microservices",
+            "rest apis",
+            "backend services",
         ],
     ),
 ];
@@ -368,9 +370,7 @@ const LEVEL_RULES: &[(&str, &[&str])] = &[
         &[
             "staff engineer",
             "staff software",
-            "sde iii",
-            "sde 3",
-            "sde-3",
+            "staff developer",
             "l6",
             "senior staff",
         ],
@@ -382,7 +382,29 @@ const LEVEL_RULES: &[(&str, &[&str])] = &[
     (
         "senior",
         &[
-            "senior", "sr.", "sr ", "lead ", "sde ii", "sde 2", "sde-2", "l5",
+            "senior",
+            "sr.",
+            "sr ",
+            "lead ",
+            "sde iii",
+            "sde 3",
+            "sde-3",
+            "l5",
+            "software engineer iii",
+        ],
+    ),
+    (
+        "mid",
+        &[
+            "sde ii",
+            "sde 2",
+            "sde-2",
+            "engineer ii",
+            "engineer 2",
+            "engineer - 2",
+            "engineer-2",
+            "mid-level",
+            "mid level",
         ],
     ),
     (
