@@ -141,6 +141,7 @@ export function FilterBar({
   tags,
   shown,
   total,
+  dismissible,
   onDismissAll,
 }: {
   filters: F
@@ -156,7 +157,8 @@ export function FilterBar({
   shown: number
   total: number
   /// Dismiss everything currently listed. Returns how many rows went.
-  onDismissAll: () => Promise<number>
+  dismissible: number[]
+  onDismissAll: (ids: number[]) => Promise<number>
 }) {
   const [q, setQ] = useState(filters.q)
   const debounced = useDebounced(q)
@@ -166,12 +168,11 @@ export function FilterBar({
   }, [debounced])
   useEffect(() => setQ(filters.q), [filters.q])
 
-  // Two-step rather than a confirm dialog: a browser confirm is a modal you
-  // dismiss without reading, and this is reversible-ish but tedious to undo.
-  // The second click states the number, which is the thing worth checking.
-  const [arming, setArming] = useState(false)
+  // Freeze the IDs on the first click. Live updates can add jobs during confirmation.
+  const [armed, setArmed] = useState<number[] | null>(null)
   const [clearing, setClearing] = useState(false)
-  useEffect(() => setArming(false), [filters])
+  const [failure, setFailure] = useState(false)
+  useEffect(() => { setArmed(null); setFailure(false) }, [filters])
 
   const n = activeCount(filters)
   // Open when something is already narrowing the board — usually a reload of a
@@ -346,19 +347,22 @@ export function FilterBar({
               Clear filters
             </button>
           )}
-          {shown > 0 &&
-            (arming ? (
+          {failure && <span role="alert" className="text-xs text-rose-300">Couldn’t dismiss jobs. Try again.</span>}
+          {dismissible.length > 0 &&
+            (armed ? (
               <span className="flex items-center gap-2 text-xs">
-                <span className="text-slate-400">Dismiss {shown}?</span>
+                <span className="text-slate-400">Dismiss {armed.length}?</span>
                 <button
                   disabled={clearing}
                   onClick={async () => {
                     setClearing(true)
                     try {
-                      await onDismissAll()
+                      await onDismissAll(armed)
+                    } catch {
+                      setFailure(true)
                     } finally {
                       setClearing(false)
-                      setArming(false)
+                      setArmed(null)
                     }
                   }}
                   className="rounded-md bg-rose-500/15 px-2 py-0.5 text-rose-300 hover:bg-rose-500/25 disabled:opacity-50"
@@ -366,7 +370,7 @@ export function FilterBar({
                   {clearing ? 'Dismissing…' : 'Yes, dismiss'}
                 </button>
                 <button
-                  onClick={() => setArming(false)}
+                  onClick={() => setArmed(null)}
                   className="text-slate-500 hover:text-slate-300"
                 >
                   cancel
@@ -374,7 +378,7 @@ export function FilterBar({
               </span>
             ) : (
               <button
-                onClick={() => setArming(true)}
+                onClick={() => { setFailure(false); setArmed(dismissible) }}
                 title="Dismiss every row this filter is showing. Anything you have sent or applied to is left alone."
                 className="text-xs text-slate-500 hover:text-rose-300"
               >

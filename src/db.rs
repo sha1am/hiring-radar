@@ -996,40 +996,25 @@ pub async fn purge_outside_locations(
     Ok(removed)
 }
 
-/// Dismiss everything a given board view is showing.
-///
-/// Deliberately implemented over `recent_filtered` rather than as its own
-/// DELETE with its own WHERE clause: the one thing this button must never do is
-/// act on a different set of rows than the ones you are looking at, and two
-/// copies of a twelve-clause filter would drift apart the first time either was
-/// touched.
-///
-/// Rows already sent, applied to or dismissed are skipped — there is nothing to
-/// dismiss about them, and re-stamping them would rewrite their history.
-pub async fn dismiss_filtered(
-    pool: &SqlitePool,
-    range: RadarWindow,
-    f: &RadarFilter,
-    limit: i64,
-) -> anyhow::Result<u64> {
-    let rows = recent_filtered(pool, range, f, limit).await?;
-    let ids: Vec<i64> = rows
-        .iter()
-        .filter(|c| !matches!(c.status.as_str(), "sent" | "applied" | "dismissed"))
-        .map(|c| c.id)
-        .collect();
-
-    let mut n = 0u64;
+/// The UI freezes these IDs when the user starts confirmation. A listing
+/// arriving between the two clicks must never be swept up by this update.
+pub async fn dismiss_ids(pool: &SqlitePool, ids: &[i64]) -> anyhow::Result<u64> {
+    let mut tx = pool.begin().await?;
+    let mut count = 0;
     for chunk in ids.chunks(400) {
         let marks = vec!["?"; chunk.len()].join(",");
-        let sql = format!("UPDATE candidates SET status = 'dismissed' WHERE id IN ({marks})");
+        let sql = format!(
+            "UPDATE candidates SET status = 'dismissed'
+            WHERE id IN ({marks}) AND status NOT IN ('applied','sent','dismissed')"
+        );
         let mut q = sqlx::query(&sql);
         for id in chunk {
             q = q.bind(id);
         }
-        n += q.execute(pool).await?.rows_affected();
+        count += q.execute(&mut *tx).await?.rows_affected();
     }
-    Ok(n)
+    tx.commit().await?;
+    Ok(count)
 }
 
 pub async fn get(pool: &SqlitePool, id: i64) -> anyhow::Result<Option<Candidate>> {
@@ -1060,11 +1045,15 @@ pub async fn mark_fired(pool: &SqlitePool, c: &Candidate) -> anyhow::Result<bool
         tx.rollback().await?;
         return Ok(false);
     }
-    sqlx::query("UPDATE candidates SET status = 'notified', notified_at = ? WHERE id = ?")
+    let updated = sqlx::query("UPDATE candidates SET status = 'notified', notified_at = ? WHERE id = ? AND status='scored'")
         .bind(now())
         .bind(c.id)
         .execute(&mut *tx)
         .await?;
+    if updated.rows_affected() == 0 {
+        tx.rollback().await?;
+        return Ok(false);
+    }
     tx.commit().await?;
     Ok(true)
 }
@@ -1090,7 +1079,7 @@ pub async fn unfire(pool: &SqlitePool, id: i64) -> anyhow::Result<i64> {
     sqlx::query(
         "UPDATE candidates
             SET status = 'scored', notified_at = NULL, send_failures = send_failures + 1
-          WHERE id = ?",
+          WHERE id = ? AND status='notified'",
     )
     .bind(id)
     .execute(&mut *tx)
@@ -1132,19 +1121,36 @@ pub async fn set_draft(
     Ok(())
 }
 
-pub async fn set_status(pool: &SqlitePool, id: i64, status: &str) -> anyhow::Result<()> {
-    sqlx::query("UPDATE candidates SET status = ? WHERE id = ?")
-        .bind(status)
-        .bind(id)
-        .execute(pool)
-        .await?;
+pub async fn set_status(pool: &SqlitePool, id: i64, status: &str) -> anyhow::Result<bool> {
+    let mut tx = pool.begin().await?;
+    let updated = sqlx::query(
+        "UPDATE candidates SET status = ? WHERE id = ?
+        AND status <> ? AND status NOT IN ('sent','applied')
+        AND (? <> 'undeliverable' OR status = 'scored')",
+    )
+    .bind(status)
+    .bind(id)
+    .bind(status)
+    .bind(status)
+    .execute(&mut *tx)
+    .await?;
+    if updated.rows_affected() == 0 {
+        let current: Option<String> =
+            sqlx::query_scalar("SELECT status FROM candidates WHERE id=?")
+                .bind(id)
+                .fetch_optional(&mut *tx)
+                .await?;
+        tx.rollback().await?;
+        return Ok(current.as_deref() == Some(status));
+    }
     sqlx::query("INSERT INTO feedback (candidate_id, action, at) VALUES (?, ?, ?)")
         .bind(id)
         .bind(status)
         .bind(now())
-        .execute(pool)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    tx.commit().await?;
+    Ok(true)
 }
 
 /// The outbox: everything worth acting on that you have not acted on yet.
@@ -1682,7 +1688,7 @@ mod tests {
             rows.iter().map(|row| row.urn.as_str()).collect::<Vec<_>>(),
             ["second", "first"]
         );
-        assert_eq!(dismiss_filtered(pool, found, &filter, 1).await.unwrap(), 1);
+        assert_eq!(dismiss_ids(pool, &[rows[0].id]).await.unwrap(), 1);
         let visible = recent_filtered(pool, RadarWindow::new(24, false), &filter, 10)
             .await
             .unwrap();
@@ -1826,6 +1832,25 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn an_application_survives_stale_dismissals_and_release_attempts() {
+        let (_serial, pool) = fixture().await;
+        let c = candidate(pool, "stale").await;
+        assert!(set_status(pool, c.id, "applied").await.unwrap());
+        assert!(set_status(pool, c.id, "applied").await.unwrap());
+        assert!(!set_status(pool, c.id, "dismissed").await.unwrap());
+        assert_eq!(dismiss_ids(pool, &[c.id, c.id]).await.unwrap(), 0);
+        assert!(!mark_fired(pool, &c).await.unwrap());
+        assert_eq!(budget_used(pool).await.unwrap(), 0);
+        assert_eq!(get(pool, c.id).await.unwrap().unwrap().status, "applied");
+        let events: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM feedback WHERE candidate_id=?")
+            .bind(c.id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        assert_eq!(events, 1);
+    }
+
+    #[tokio::test]
     async fn dismiss_all_takes_the_rows_the_filter_shows_and_no_others() {
         let (_serial, pool) = fixture().await;
         insert_at(pool, "urn:a", "Bengaluru, India", "scored").await;
@@ -1838,12 +1863,11 @@ mod tests {
             q: "pune".into(),
             ..Default::default()
         };
-        assert_eq!(
-            dismiss_filtered(pool, RadarWindow::new(24, false), &f, 500)
-                .await
-                .unwrap(),
-            1
-        );
+        let visible = recent_filtered(pool, RadarWindow::new(24, false), &f, 500)
+            .await
+            .unwrap();
+        insert_at(pool, "urn:new-arrival", "Pune, India", "scored").await;
+        assert_eq!(dismiss_ids(pool, &[visible[0].id]).await.unwrap(), 1);
 
         let rows: Vec<(String, String)> =
             sqlx::query_as("SELECT urn, status FROM candidates ORDER BY urn")
@@ -1853,6 +1877,7 @@ mod tests {
         assert_eq!(rows[0], ("urn:a".into(), "scored".into()));
         assert_eq!(rows[1], ("urn:b".into(), "dismissed".into()));
         assert_eq!(rows[2], ("urn:c".into(), "applied".into()));
+        assert_eq!(rows[3], ("urn:new-arrival".into(), "scored".into()));
     }
 
     async fn insert(pool: &SqlitePool, urn: &str, tier: &str, instant: bool) {

@@ -38,6 +38,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/status", get(status))
         .route("/api/search", get(get_search).put(put_search))
         .route("/api/settings", get(get_settings).put(put_settings))
+        .route("/api/candidate/:id/description", get(description))
         .route("/api/candidate/:id/send", post(send))
         .route("/api/candidate/:id/dismiss", post(dismiss))
         .route("/api/radar/dismiss", post(dismiss_visible))
@@ -117,7 +118,10 @@ async fn resume_clear(State(st): State<AppState>) -> impl IntoResponse {
     s.resume.clear();
     s.resume_filename = None;
     s.resume_updated_at = None;
-    let _ = db::save_settings(&st.pool, &s).await;
+    if let Err(e) = db::save_settings(&st.pool, &s).await {
+        tracing::warn!(%e,"could not clear resume");
+        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+    }
     st.set_settings(s.clone()).await;
     st.rebuild_resume("").await;
     st.rebuild_profile(&s).await;
@@ -130,6 +134,7 @@ async fn resume_clear(State(st): State<AppState>) -> impl IntoResponse {
         "message": "Resume cleared — scoring is back to your keyword list.",
         "settings": settings_dto(&s),
     }))
+    .into_response()
 }
 
 // ===================== shapes =====================
@@ -514,10 +519,10 @@ pub struct OutboxPage {
 async fn bootstrap(
     State(st): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, StatusCode> {
     let live = st.settings().await;
     let window = radar_window(&q, &live);
-    Json(Bootstrap {
+    Ok(Json(Bootstrap {
         search: live.search.clone(),
         status: status_dto(&st, window).await,
         queue: db::active(&st.pool)
@@ -526,18 +531,21 @@ async fn bootstrap(
             .iter()
             .map(CardDto::from)
             .collect(),
-        radar: radar_page(&st, window, &q).await,
+        radar: radar_page(&st, window, &q).await.map_err(radar_error)?,
         outbox: outbox_page(&st, &live).await,
-    })
+    }))
 }
 
 async fn radar(
     State(st): State<AppState>,
     Query(q): Query<HashMap<String, String>>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, StatusCode> {
     let live = st.settings().await;
     let window = radar_window(&q, &live);
-    Json(radar_page(&st, window, &q).await)
+    radar_page(&st, window, &q)
+        .await
+        .map(Json)
+        .map_err(radar_error)
 }
 
 async fn queue(State(st): State<AppState>) -> impl IntoResponse {
@@ -719,33 +727,31 @@ async fn dismiss(State(st): State<AppState>, Path(id): Path<i64>) -> impl IntoRe
     set_status(&st, id, "dismissed").await
 }
 
-/// Dismiss everything the board is currently showing.
-///
-/// Takes the same query string the radar was fetched with, and dismisses
-/// exactly the rows that query returns — not "everything", which on a board
-/// holding a week of history is never what anyone means. Clearing a screenful
-/// of Workday noise one row at a time is forty clicks, and the filter bar
-/// already says precisely which rows you mean.
+async fn description(State(st): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
+    match db::get(&st.pool, id).await {
+        Ok(Some(c)) => Json(serde_json::json!({"body": c.body})).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(e) => radar_error(e).into_response(),
+    }
+}
+
 async fn dismiss_visible(
     State(st): State<AppState>,
-    Query(q): Query<HashMap<String, String>>,
+    Json(ids): Json<Vec<i64>>,
 ) -> impl IntoResponse {
-    let live = st.settings().await;
-    let window = radar_window(&q, &live);
-    let filter = filter_from(&q);
-    let limit = radar_limit(&q);
-
-    match db::dismiss_filtered(&st.pool, window, &filter, limit).await {
+    if ids.is_empty() || ids.len() > 1000 || ids.iter().any(|id| *id <= 0) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match db::dismiss_ids(&st.pool, &ids).await {
         Ok(n) => {
             if n > 0 {
-                tracing::info!(dismissed = n, "board cleared from the dashboard");
                 st.notify_ui();
             }
-            Json(serde_json::json!({ "ok": true, "dismissed": n }))
+            Json(serde_json::json!({ "ok": true, "dismissed": n })).into_response()
         }
         Err(e) => {
-            tracing::warn!(%e, "dismiss-all failed");
-            Json(serde_json::json!({ "ok": false, "dismissed": 0, "message": e.to_string() }))
+            tracing::warn!(%e, "bulk dismissal failed");
+            StatusCode::INTERNAL_SERVER_ERROR.into_response()
         }
     }
 }
@@ -756,7 +762,14 @@ async fn applied(State(st): State<AppState>, Path(id): Path<i64>) -> impl IntoRe
 
 async fn set_status(st: &AppState, id: i64, status: &str) -> axum::response::Response {
     match db::set_status(&st.pool, id, status).await {
-        Ok(_) => {
+        Ok(false) => (
+            StatusCode::CONFLICT,
+            Json(
+                serde_json::json!({"error":"This job has already been handled or is unavailable."}),
+            ),
+        )
+            .into_response(),
+        Ok(true) => {
             st.notify_ui();
             Json(serde_json::json!({"id": id, "status": status})).into_response()
         }
@@ -848,22 +861,25 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
     }
 }
 
+fn radar_error(e: anyhow::Error) -> StatusCode {
+    tracing::error!(%e,"could not read radar");
+    StatusCode::SERVICE_UNAVAILABLE
+}
+
 async fn radar_page(
     st: &AppState,
     window: db::RadarWindow,
     q: &HashMap<String, String>,
-) -> RadarPage {
+) -> anyhow::Result<RadarPage> {
     let filter = filter_from(q);
     let limit = radar_limit(q);
 
-    let items = db::recent_filtered(&st.pool, window, &filter, limit)
-        .await
-        .unwrap_or_default();
-    let (sources, statuses) = db::radar_facets(&st.pool, window).await.unwrap_or_default();
-    let tags = db::tag_facets(&st.pool, window).await.unwrap_or_default();
-    let total_in_window = db::recent_count(&st.pool, window).await.unwrap_or(0);
+    let items = db::recent_filtered(&st.pool, window, &filter, limit).await?;
+    let (sources, statuses) = db::radar_facets(&st.pool, window).await?;
+    let tags = db::tag_facets(&st.pool, window).await?;
+    let total_in_window = db::recent_count(&st.pool, window).await?;
 
-    RadarPage {
+    Ok(RadarPage {
         items: items.iter().map(CardDto::from).collect(),
         sort: filter.sort.as_str().to_string(),
         window_hours: window.hours,
@@ -897,14 +913,13 @@ async fn radar_page(
                 count: Some(count),
             })
             .collect(),
-        roles: fact_facets(st, "role", window).await,
-        levels: fact_facets(st, "level", window).await,
-        work_modes: fact_facets(st, "work_mode", window).await,
-        regions: fact_facets(st, "region", window).await,
-        verdicts: fact_facets(st, "verdict", window).await,
+        roles: fact_facets(st, "role", window).await?,
+        levels: fact_facets(st, "level", window).await?,
+        work_modes: fact_facets(st, "work_mode", window).await?,
+        regions: fact_facets(st, "region", window).await?,
+        verdicts: fact_facets(st, "verdict", window).await?,
         gaps: db::common_gaps(&st.pool, window, 8)
-            .await
-            .unwrap_or_default()
+            .await?
             .into_iter()
             .map(|(v, count)| Facet {
                 label: v.clone(),
@@ -916,24 +931,27 @@ async fn radar_page(
         // no model configured these rows stay NULL forever, and a caption
         // promising they'll sharpen would be a lie that never resolves.
         pending_enrichment: if st.enricher.is_llm() {
-            db::unenriched_count(&st.pool).await.unwrap_or(0)
+            db::unenriched_count(&st.pool).await?
         } else {
             0
         },
-    }
+    })
 }
 
-async fn fact_facets(st: &AppState, column: &str, window: db::RadarWindow) -> Vec<Facet> {
-    db::fact_facets(&st.pool, column, window)
-        .await
-        .unwrap_or_default()
+async fn fact_facets(
+    st: &AppState,
+    column: &str,
+    window: db::RadarWindow,
+) -> anyhow::Result<Vec<Facet>> {
+    Ok(db::fact_facets(&st.pool, column, window)
+        .await?
         .into_iter()
         .map(|(v, count)| Facet {
             label: v.clone(),
             value: v,
             count: Some(count),
         })
-        .collect()
+        .collect())
 }
 
 async fn outbox_page(st: &AppState, live: &Settings) -> OutboxPage {

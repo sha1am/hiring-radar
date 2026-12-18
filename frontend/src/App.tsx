@@ -203,8 +203,9 @@ function RadarView({
         tags={radar.tags}
         shown={radar.items.length}
         total={radar.total_in_window}
-        onDismissAll={async () => {
-          const r = await dismissVisible(filters)
+        dismissible={radar.items.filter((c) => !['applied', 'sent', 'dismissed'].includes(c.status)).map((c) => c.id)}
+        onDismissAll={async (ids) => {
+          const r = await dismissVisible(ids)
           onChanged()
           return r.dismissed
         }}
@@ -248,7 +249,7 @@ function RadarView({
       ) : (
         <ul className="-mx-3 divide-y divide-slate-900/70">
           {radar.items.map((c) => (
-            <RadarRow key={c.id} card={c} found={filters.time === 'found'} />
+            <RadarRow key={c.id} card={c} found={filters.time === 'found'} onChanged={onChanged} />
           ))}
         </ul>
       )}

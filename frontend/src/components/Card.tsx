@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { Card as CardT } from '../types'
-import { dismissCandidate, markApplied, saveDraft, sendCandidate } from '../api'
+import { dismissCandidate, getDescription, markApplied, saveDraft, sendCandidate } from '../api'
 import { Breakdown, Button, Dotted, Score, TIER_ACCENT, VerdictBadge, inputClass, rankOf } from '../ui'
 
 /// What a posting *is*, as a phrase rather than a row of chips.
@@ -85,7 +85,80 @@ function foundAge(seconds: number) {
   return `${Math.floor(seconds / 86400)}d ago`
 }
 
-export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
+function Description({ card }: { card: CardT }) {
+  const [body, setBody] = useState<string | null>(null)
+  const [expanded, setExpanded] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState(false)
+  const preview = card.summary || card.excerpt
+  const hasMore = card.excerpt && (card.summary || card.excerpt.endsWith('…'))
+  async function toggle() {
+    if (expanded || body !== null) {
+      setExpanded(!expanded)
+      return
+    }
+    setError(false)
+    setBusy(true)
+    try {
+      const detail = await getDescription(card.id)
+      setBody(detail.body)
+      setExpanded(true)
+    } catch {
+      setError(true)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="mt-3">
+      {preview ? (
+        <p className="whitespace-pre-line break-words text-slate-300">{expanded ? body : preview}</p>
+      ) : (
+        <p>Only the listing is available. Check the employer’s page for requirements.</p>
+      )}
+      {error && <p role="alert" className="text-rose-300">Couldn’t load the description. Try again.</p>}
+      {hasMore && (
+        <button type="button" aria-expanded={expanded} disabled={busy} onClick={toggle}
+          className="mt-1 py-1 font-medium text-sky-300 hover:underline disabled:opacity-60">
+          {busy ? 'Loading…' : expanded ? 'Show less' : 'Read full description'}
+        </button>
+      )}
+    </div>
+  )
+}
+
+function TrackJob({ card, onChanged }: { card: CardT; onChanged: () => void }) {
+  const [action, setAction] = useState<'applied' | 'dismissed' | null>(null)
+  const [error, setError] = useState('')
+  if (['applied', 'sent', 'dismissed'].includes(card.status)) return null
+  async function record(status: 'applied' | 'dismissed') {
+    setAction(status)
+    setError('')
+    try {
+      await (status === 'applied' ? markApplied : dismissCandidate)(card.id)
+      onChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Couldn’t update the job.')
+    } finally {
+      setAction(null)
+    }
+  }
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1">
+      <button disabled={action !== null} onClick={() => record('applied')}
+        className="rounded-md bg-emerald-400/10 px-3 py-2 font-medium text-emerald-300 hover:bg-emerald-400/20">
+        {action === 'applied' ? 'Saving…' : 'Mark as applied'}
+      </button>
+      <button disabled={action !== null} onClick={() => record('dismissed')}
+        className="px-1 py-2 text-slate-400 hover:text-rose-300">
+        {action === 'dismissed' ? 'Dismissing…' : 'Dismiss'}
+      </button>
+      {error && <span role="alert" className="text-rose-300">{error}</span>}
+    </div>
+  )
+}
+
+export function RadarRow({ card, found, onChanged }: { card: CardT; found: boolean; onChanged: () => void }) {
   const target = card.apply_target || card.url
   const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
   const timed = card.posted_at !== null && ['greenhouse', 'lever', 'linkedin_voyager'].includes(card.source)
@@ -95,8 +168,8 @@ export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
   const fresh = timed && elapsed >= 0 && elapsed < 3600
   const timestamp = new Date((card.posted_at ?? card.detected_at) * 1000)
   return (
-    <li className="group flex items-center gap-2 rounded-md px-3 py-3 hover:bg-slate-900/70 sm:gap-4">
-      <span aria-hidden className={`w-0.5 shrink-0 self-stretch rounded-full ${fresh ? 'bg-emerald-400' : TIER_ACCENT[rankOf(card)] ?? TIER_ACCENT.marginal}`} />
+    <li className="group grid grid-cols-[2px_minmax(0,1fr)_auto] items-start gap-x-2 rounded-md px-2 py-3 hover:bg-slate-900/70 sm:gap-x-4 sm:px-3">
+      <span aria-hidden className={`row-span-2 w-0.5 self-stretch rounded-full ${fresh ? 'bg-emerald-400' : TIER_ACCENT[rankOf(card)] ?? TIER_ACCENT.marginal}`} />
       <div className="min-w-0 flex-1 break-words">
         <a href={card.url} target="_blank" rel="noreferrer noopener" className="block">
           <span className="block text-sm font-medium text-slate-200 group-hover:text-white">
@@ -107,7 +180,7 @@ export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
           </span>
           <Dotted
             className="mt-0.5 hidden sm:block"
-            parts={[facts(card), stack(card), ACTIONED.includes(card.status) ? card.status : null]}
+            parts={[facts(card), stack(card)]}
           />
           <span className="mt-1 block text-xs text-slate-400">
             {found && (
@@ -125,26 +198,6 @@ export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
             {found && card.posted_at === null && ' · Posting date unknown'}
           </span>
         </a>
-        {(card.summary || card.excerpt || card.reason) && (
-          <details className="mt-1 text-xs leading-5 text-slate-400">
-            <summary className="w-fit cursor-pointer text-sky-300 hover:underline">Job details</summary>
-            {card.dimensions.length > 0 && (
-              <div className="my-2 space-y-2 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800">
-                <p className="font-medium text-slate-200">Résumé match · {Math.round(card.score)}/100</p>
-                {card.reason && <p>{card.reason}</p>}
-                {card.why && <p><span className="text-emerald-300">Matched</span> · {card.why}</p>}
-                {card.missing.length > 0 && (
-                  <p><span className="text-amber-300">Gaps</span> · {card.missing.join(', ')}</p>
-                )}
-                <Breakdown dimensions={card.dimensions} />
-                <p className="text-[11px]">The overall score adjusts for role and technology fit.</p>
-              </div>
-            )}
-            {card.dimensions.length === 0 && card.reason && <p>{card.reason}</p>}
-            <p>{card.summary || card.excerpt}</p>
-            <Requirements card={card} />
-          </details>
-        )}
       </div>
       <div className="flex shrink-0 flex-col items-end gap-2">
         <div className="flex items-center gap-1.5">
@@ -152,7 +205,8 @@ export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
           {card.verdict && <VerdictBadge verdict={card.verdict} title={card.reason ?? undefined} />}
           <Score value={card.score} tier={rankOf(card)} title={card.reason ?? `${card.tier} match`} />
         </div>
-        {canApply && (
+        {ACTIONED.includes(card.status) && <span className="text-xs font-medium capitalize text-slate-300">{card.status}</span>}
+        {canApply && !['sent', 'applied'].includes(card.status) && (
           <a href={target} target="_blank" rel="noreferrer noopener"
             aria-label={`Apply for ${card.title} at ${card.company}`}
             className="rounded-md bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-300 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-400/20">
@@ -160,6 +214,25 @@ export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
           </a>
         )}
       </div>
+      <details className="col-span-2 col-start-2 min-w-0 break-words text-xs leading-5 text-slate-400">
+        <summary className="w-fit cursor-pointer py-1 text-sky-300 hover:underline">Job details</summary>
+        <TrackJob card={card} onChanged={onChanged} />
+        {card.dimensions.length > 0 && (
+          <div className="my-2 space-y-2 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800">
+            <p className="font-medium text-slate-200">Résumé match · {Math.round(card.score)}/100</p>
+            {card.reason && <p>{card.reason}</p>}
+            {card.why && <p><span className="text-emerald-300">Matched</span> · {card.why}</p>}
+            {card.missing.length > 0 && (
+              <p><span className="text-amber-300">Gaps</span> · {card.missing.join(', ')}</p>
+            )}
+            <Breakdown dimensions={card.dimensions} />
+            <p className="text-[11px]">The overall score adjusts for role and technology fit.</p>
+          </div>
+        )}
+        {card.dimensions.length === 0 && card.reason && <p>{card.reason}</p>}
+        <Requirements card={card} />
+        <Description key={card.excerpt} card={card} />
+      </details>
     </li>
   )
 }

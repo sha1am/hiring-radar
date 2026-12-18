@@ -63,7 +63,9 @@ class Boards(BaseHTTPRequestHandler):
                    absolute_url="https://example.org/apply/1",
                    first_published=str(int(time.time()) - 320),
                    location={"name": "Bengaluru, India"},
-                   content="&lt;p&gt;Build distributed systems using Rust, Kafka and Kubernetes.&lt;/p&gt;")
+                   content=("&lt;p&gt;Build distributed systems using Rust, Kafka and Kubernetes.&lt;/p&gt;"
+                            + "&lt;p&gt;Collaborate with our engineering teams to deliver reliable services.&lt;/p&gt;" * 7
+                            + "&lt;p&gt;Final requirement for this position.&lt;/p&gt;"))
         self.reply({"jobs": [job]} if "?" in self.path else job)
 
     def do_POST(self):
