@@ -86,7 +86,7 @@ const SCHEMA: &[&str] = &[
     )",
 ];
 
-/// Applied on every boot, failures ignored — see connect().
+/// Additive migrations. Only an existing column can be skipped.
 const MIGRATIONS: &[&str] = &[
     "ALTER TABLE candidates ADD COLUMN countries TEXT",
     "ALTER TABLE candidates ADD COLUMN match_terms TEXT",
@@ -174,7 +174,12 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     // is the expected "already migrated" case, not a failure.
     for stmt in MIGRATIONS {
         if let Err(e) = sqlx::query(stmt).execute(&pool).await {
-            tracing::debug!(%e, stmt, "migration skipped (already applied?)");
+            if !e
+                .as_database_error()
+                .is_some_and(|err| err.message().starts_with("duplicate column name:"))
+            {
+                return Err(e.into());
+            }
         }
     }
     // Restrict the radar before sorting/limiting. Keep the original rows so a
@@ -194,27 +199,45 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     Ok(pool)
 }
 
-/// Re-read the original text once for databases that predate the search tab.
-/// Keep model-derived tags where a listing has already been enriched.
+/// Rebuild the index and heuristic facts once on older snapshots. SQLite
+/// commits the version alongside the rows, so interrupted upgrades resume.
 async fn backfill_search(pool: &SqlitePool) -> anyhow::Result<()> {
-    let rows = sqlx::query_as::<_, Candidate>("SELECT * FROM candidates WHERE countries IS NULL")
-        .fetch_all(pool)
-        .await?;
-    if rows.is_empty() {
-        return Ok(());
-    }
     let mut tx = pool.begin().await?;
+    let version: i64 = sqlx::query_scalar("PRAGMA user_version")
+        .fetch_one(&mut *tx)
+        .await?;
+    let rows =
+        sqlx::query_as::<_, Candidate>("SELECT * FROM candidates WHERE countries IS NULL OR ? < 1")
+            .bind(version)
+            .fetch_all(&mut *tx)
+            .await?;
     for c in rows {
-        let mut tags = crate::tags::extract(&format!("{}\n{}", c.title, c.body));
-        if c.enriched_at.is_some() {
-            tags.extend(c.facts().stack);
-            tags.sort();
-            tags.dedup();
+        let mut post = c.as_post();
+        if c.source == "greenhouse" {
+            post.body = crate::sources::common::strip_html(&post.body);
         }
-        sqlx::query("UPDATE candidates SET countries=?, tags=? WHERE id=?")
+        let mut facts = crate::enrich::heuristic(&post);
+        if c.enriched_at.is_some() || matches!(c.status.as_str(), "sent" | "applied" | "dismissed")
+        {
+            let old = c.facts();
+            facts.stack.extend(old.stack);
+            facts.stack.sort();
+            facts.stack.dedup();
+        } else {
+            sqlx::query("UPDATE candidates SET role=?, level=?, years_min=?, years_max=?, work_mode=?, employment=? WHERE id=?")
+                .bind(&facts.role).bind(&facts.level).bind(facts.years_min).bind(facts.years_max)
+                .bind(&facts.work_mode).bind(&facts.employment).bind(c.id).execute(&mut *tx).await?;
+        }
+        sqlx::query("UPDATE candidates SET countries=?, tags=?, body=? WHERE id=?")
             .bind(country_index(c.location.as_deref()))
-            .bind(crate::tags::encode(&tags))
+            .bind(crate::tags::encode(&facts.stack))
+            .bind(post.body)
             .bind(c.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    if version < 1 {
+        sqlx::query("PRAGMA user_version=1")
             .execute(&mut *tx)
             .await?;
     }
@@ -1362,14 +1385,18 @@ pub async fn set_assessment(
         "UPDATE candidates
          SET score = ?, tier = ?, verdict = ?, reason = ?, missing = ?, dimensions = ?,
              instant = ?, match_terms = ?
-         WHERE id = ?",
+         WHERE id = ? AND status NOT IN ('sent','applied','dismissed')",
     )
     .bind(a.score)
     .bind(tier)
     .bind(&a.verdict)
-    .bind(&a.reason)
+    .bind((!a.reason.is_empty()).then_some(&a.reason))
     .bind(crate::tags::encode(&a.missing))
-    .bind(serde_json::to_string(&a.dimensions).ok())
+    .bind(
+        (!a.dimensions.is_empty())
+            .then(|| serde_json::to_string(&a.dimensions))
+            .transpose()?,
+    )
     .bind(instant)
     .bind(a.met.join(", "))
     .bind(id)
@@ -1463,6 +1490,42 @@ mod tests {
             ..Default::default()
         };
         insert_candidate(pool, &n, status).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upgrades_saved_greenhouse_html_once_and_preserves_prior_decisions() {
+        let (_serial, pool) = fixture().await;
+        insert_at(pool, "open", "Pune", "backfilled").await;
+        insert_at(pool, "history", "Mumbai", "applied").await;
+        sqlx::query(
+            "UPDATE candidates SET body='<p>Rust</p><p>3-5 years experience</p>', years_min=15",
+        )
+        .execute(pool)
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA user_version=0")
+            .execute(pool)
+            .await
+            .unwrap();
+        backfill_search(pool).await.unwrap();
+        let rows: Vec<Candidate> = sqlx::query_as("SELECT * FROM candidates ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        assert_eq!(rows[0].body, "Rust\n3-5 years experience");
+        assert_eq!(rows[0].years_min, Some(3));
+        assert_eq!(rows[0].tags.as_deref(), Some(",Rust,"));
+        assert_eq!(rows[1].status, "applied");
+        assert_eq!(rows[1].years_min, Some(15));
+        sqlx::query("UPDATE candidates SET years_min=7")
+            .execute(pool)
+            .await
+            .unwrap();
+        backfill_search(pool).await.unwrap();
+        assert_eq!(
+            get(pool, rows[0].id).await.unwrap().unwrap().years_min,
+            Some(7)
+        );
     }
 
     #[tokio::test]

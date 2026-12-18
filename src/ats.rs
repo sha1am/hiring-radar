@@ -84,15 +84,16 @@ impl Profile {
         // claim to be a frontend engineer, and turned "St. Michael's Sr. Sec.
         // School" into a claim to be senior. Both were scoring real postings.
         let work = work_section(&hay);
+        let years = stated_years
+            .or_else(|| years_from_dates(&work))
+            .or_else(|| crate::enrich::years(&work).0);
 
         Profile {
             // Told beats read; read beats guessed. Dates in the experience
             // section are the most reliable thing on a resume — every one of
             // them was written to be checked.
-            years: stated_years
-                .or_else(|| years_from_dates(&work))
-                .or_else(|| crate::enrich::years(&work).0),
-            level: level_from(&work, stated_years.or_else(|| years_from_dates(&work))),
+            years,
+            level: level_from(&work, years),
             roles: roles_from(&work),
             // Stack, though, comes from the whole document: the skills list is
             // exactly where a resume names its technologies, and it is the one
@@ -603,59 +604,48 @@ impl Requirements {
             ..Default::default()
         };
         let structured = !req.required.is_empty() || !req.preferred.is_empty();
-        for line in post.body.split(['.', ';', '\n', '•']) {
-            let lower = line.trim().to_lowercase();
-            if lower.is_empty() {
-                continue;
-            }
-            let optional = [
-                "nice to have",
-                "nice-to-have",
-                "preferred",
-                "a plus",
-                "a bonus",
-                "optional",
-                "good to have",
-            ]
-            .iter()
-            .any(|s| lower.contains(s));
-            let required = [
-                "required",
-                "requirements",
-                "must have",
-                "must-have",
-                "proficiency in",
-                "minimum qualifications",
-            ]
-            .iter()
-            .any(|s| lower.contains(s));
-            let choice = lower.contains(" or ") || lower.contains("one of");
-            if !choice && (structured || (!optional && !required)) {
-                continue;
-            }
-            let tags = crate::tags::extract(&lower);
-            if choice {
-                // "Go and Rust, remote or hybrid" is not a choice of
-                // languages. Require language names on both sides of "or".
-                let languages = crate::tags::languages(&tags);
-                let either = lower.split_once(" or ").is_some_and(|(left, right)| {
-                    let has_language = |text: &str| {
-                        crate::text::contains_word(text, "go")
-                            || crate::tags::extract(text)
+        use crate::enrich::Requirement::*;
+        let body = post.body.to_lowercase();
+        for (line, kind) in crate::enrich::clauses(&body) {
+            // A conjunction separates independent requirements. "Go or Rust
+            // and Python" still needs Python. "Hybrid or remote" is unrelated.
+            for part in line.split(" and ") {
+                if !part.contains(" or ") && !part.contains("one of") {
+                    continue;
+                }
+                let list = if let Some((_, list)) = part.split_once("one of") {
+                    list
+                } else {
+                    let Some((left, right)) = part.split_once(" or ") else {
+                        continue;
+                    };
+                    let has_language = |s: &str| {
+                        crate::text::contains_word(s, "go")
+                            || crate::tags::extract(s)
                                 .iter()
                                 .any(|tag| crate::tags::is_language(tag))
                     };
-                    has_language(left) && has_language(right)
-                });
-                if languages.len() > 1 && (either || lower.contains("one of")) {
+                    if !has_language(left) || !has_language(right) {
+                        continue;
+                    }
+                    part
+                };
+                let languages = crate::tags::languages(&crate::tags::extract(list));
+                if languages.len() > 1
+                    && !req
+                        .alternatives
+                        .iter()
+                        .flatten()
+                        .any(|l| languages.contains(l))
+                {
                     req.alternatives.push(languages);
                 }
             }
             if !structured {
-                if optional {
-                    req.preferred.extend(tags);
-                } else if required {
-                    req.required.extend(tags);
+                match kind {
+                    Preferred => req.preferred.extend(crate::tags::extract(line)),
+                    Required => req.required.extend(crate::tags::extract(line)),
+                    Context => {}
                 }
             }
         }
@@ -726,10 +716,10 @@ fn stack_fit(
             } else {
                 1.0
             };
-        possible += weight;
         required += usize::from(is_required);
         let supported = choices.iter().find(|t| p.work_stack.contains(t));
         if let Some(skill) = supported.or_else(|| choices.iter().find(|t| p.has(t))) {
+            possible += weight;
             matched_required += usize::from(is_required);
             demonstrated += usize::from(supported.is_some());
             earned += weight
@@ -740,10 +730,13 @@ fn stack_fit(
                 };
             met.push(skill.clone());
         } else if !optional {
+            possible += weight;
             missing.push(choices.join(" or "));
         }
     }
-    let mut note = if possible == 0.0 {
+    let mut note = if possible == 0.0 && !wanted.is_empty() {
+        "only optional skills listed".to_string()
+    } else if possible == 0.0 {
         "posting names no technologies".to_string()
     } else if required > 0 && matched_required == required {
         format!("all {required} core skills matched")
@@ -1556,6 +1549,36 @@ mod tests {
         let inventory = evaluate("Rust Backend Engineer", "Kafka");
         let gap = evaluate("C++17 Backend Engineer", "Kafka");
         assert!(project.score > inventory.score && inventory.score > gap.score);
+    }
+
+    #[test]
+    fn reads_bullets_under_headings_and_keeps_separate_requirements() {
+        let body = crate::sources::common::strip_html(
+            "<h3>Requirements</h3><ul><li>Go or Rust and Python</li><li>3 years building APIs</li></ul>
+             <h3>Nice to have:</h3><li>Terraform</li><li>8 years in cloud</li>
+             <h3>Minimum qualifications</h3><p>Kafka</p>"
+        );
+        let job = post("Backend Engineer", &body, "Pune");
+        let facts = crate::enrich::heuristic(&job);
+        assert_eq!(facts.years_min, Some(3));
+        let a = assess(&candidate(), &facts, &job, &settings(), None);
+        assert!(a.missing.contains(&"Python".into()), "{a:?}");
+        assert!(!a.missing.iter().any(|s| s == "Rust" || s == "Terraform"));
+        assert!(a.dimensions[0].note.contains("2 of 3"));
+        let optional = post(
+            "Backend Engineer",
+            "Preferred skills:\nRust\nTerraform",
+            "Pune",
+        );
+        let a = assess(
+            &candidate(),
+            &crate::enrich::heuristic(&optional),
+            &optional,
+            &settings(),
+            None,
+        );
+        assert_eq!(a.dimensions[0].fit, 0.5);
+        assert!(a.dimensions[0].note.contains("optional"));
     }
 
     #[test]

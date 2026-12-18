@@ -130,6 +130,10 @@ const GO_COMPANIONS: &[&str] = &[
     "using go",
     "go programming",
     "go language",
+    "go-based",
+    "go is required",
+    "go required",
+    "go experience",
 ];
 
 /// Extract the technologies a post mentions, as canonical labels.
@@ -149,6 +153,10 @@ pub fn extract(text: &str) -> Vec<String> {
 
     // Go, carefully.
     if !out.iter().any(|t| t == "Go") {
+        let hay = hay
+            .replace("go-to", " ")
+            .replace("go-getter", " ")
+            .replace("go-live", " ");
         let go_word = contains_word(&hay, "go");
         let companion = GO_COMPANIONS.iter().any(|c| contains_word(&hay, c));
         let list_item = hay
@@ -314,6 +322,8 @@ mod tests {
         );
         assert!(extract("Engineer for go-to-market teams").is_empty());
         assert!(extract("Cloud engineer ready to go").is_empty());
+        assert!(extract("Work with go-to-market teams in go-live support").is_empty());
+        assert_eq!(extract("Go-based services"), ["Go"]);
         assert!(extract("Engineer working with Go or Rust").contains(&"Go".into()));
     }
 

@@ -683,7 +683,12 @@ pub fn role_evidence(hay: &str, role: &str) -> usize {
     ROLE_RULES
         .iter()
         .find(|(r, _)| *r == role)
-        .map(|(_, words)| words.iter().map(|w| hay.matches(w).count()).sum())
+        .map(|(_, words)| {
+            words
+                .iter()
+                .map(|w| crate::text::word_count(hay, w.trim()))
+                .sum()
+        })
         .unwrap_or(0)
 }
 
@@ -699,13 +704,22 @@ pub fn level_matches(hay: &str, level: &str) -> bool {
 pub fn heuristic(post: &RawPost) -> Facts {
     let title = post.title.to_lowercase();
     let body = post.body.to_lowercase();
-    let hay = format!(" {title} {body} ");
+    let hay = format!(" {title}\n{body} ");
 
     // Title first: it is what the employer chose to call the job. The body
     // mentions every adjacent discipline and would tag a backend role as "data"
     // for saying the word "pipeline".
-    let role =
-        first_match(&format!(" {title} "), ROLE_RULES).or_else(|| first_match(&hay, ROLE_RULES));
+    let role = first_match(&title, ROLE_RULES).or_else(|| {
+        // Generic titles need evidence from the description. A single
+        // deployment tool should not outweigh several backend duties.
+        ROLE_RULES
+            .iter()
+            .rev()
+            .map(|(role, _)| (*role, role_evidence(&body, role)))
+            .filter(|(_, count)| *count > 0)
+            .max_by_key(|(_, count)| *count)
+            .map(|(role, _)| role.to_string())
+    });
 
     // Level, on the other hand, is only trustworthy from the title — a body
     // saying "you'll work with senior engineers" is not a senior req.
@@ -753,7 +767,9 @@ pub fn heuristic(post: &RawPost) -> Facts {
 }
 
 fn contains_any(hay: &str, words: &[&str]) -> bool {
-    words.iter().any(|w| hay.contains(w))
+    words
+        .iter()
+        .any(|w| crate::text::contains_word(hay, w.trim()))
 }
 
 fn first_match(hay: &str, rules: &[(&str, &[&str])]) -> Option<String> {
@@ -763,63 +779,173 @@ fn first_match(hay: &str, rules: &[(&str, &[&str])]) -> Option<String> {
         .map(|(label, _)| (*label).to_string())
 }
 
-/// Years of experience, from the phrasings listings actually use.
-///
-/// "5+ years", "3-5 years", "minimum 4 years", "at least 2 years", "2 to 4
-/// years". Deliberately narrow: the number has to sit next to the word "year",
-/// because a body full of "2024" and "10x" will otherwise hand you a range from
-/// nowhere. A wrong number here is worse than none — it puts the row behind a
-/// filter it does not belong to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Requirement {
+    Required,
+    Preferred,
+    Context,
+}
+
+/// An HTML heading commonly applies to several bullets. An inline qualifier
+/// only changes its own clause, e.g. "Docker required; Rust a plus".
+pub fn clauses(text: &str) -> impl Iterator<Item = (&str, Requirement)> {
+    use Requirement::*;
+    let mut section = Context;
+    text.split(['\n', '•', ';'])
+        .flat_map(|line| line.split(". "))
+        .filter_map(move |line| {
+            let line = line.trim().trim_matches([':', '.', '*', '-']).trim();
+            if line.is_empty() {
+                return None;
+            }
+            let heading = match line {
+                "requirements"
+                | "required skills"
+                | "must have"
+                | "must-have"
+                | "required"
+                | "basic qualifications"
+                | "minimum qualifications"
+                | "what you need"
+                | "required qualifications"
+                | "qualifications"
+                | "what we require" => Some(Required),
+                "nice to have"
+                | "nice-to-have"
+                | "nice to haves"
+                | "good to have"
+                | "bonus"
+                | "preferred qualifications"
+                | "preferred skills"
+                | "preferred"
+                | "optional" => Some(Preferred),
+                "about us" | "about the role" | "responsibilities" | "what you'll do"
+                | "what we offer" | "benefits" | "our stack" | "job description" => Some(Context),
+                _ => None,
+            };
+            if let Some(kind) = heading {
+                section = kind;
+                return None;
+            }
+            let kind = if contains_any(
+                line,
+                &[
+                    "nice to have",
+                    "nice-to-have",
+                    "good to have",
+                    "preferred",
+                    "a plus",
+                    "a bonus",
+                    "optional",
+                    "not required",
+                    "desirable",
+                ],
+            ) {
+                Preferred
+            } else if contains_any(
+                line,
+                &[
+                    "required",
+                    "requirements",
+                    "must have",
+                    "must-have",
+                    "proficiency in",
+                    "minimum qualifications",
+                    "essential",
+                    "mandatory",
+                ],
+            ) {
+                Required
+            } else {
+                section
+            };
+            Some((line, kind))
+        })
+}
+
+/// Consume just the adjacent number. Avoid language versions, decimals and
+/// calendar years inadvertently becoming an experience range.
+fn trailing_number(s: &str) -> Option<(&str, i64)> {
+    let s = s.trim_end().trim_end_matches('+').trim_end();
+    let prefix = s.trim_end_matches(|c: char| c.is_ascii_digit());
+    let n = s[prefix.len()..].parse::<i64>().ok()?;
+    if n > 30 || prefix.ends_with(|c: char| c.is_alphanumeric() || c == '.') {
+        return None;
+    }
+    Some((prefix.trim_end(), n))
+}
+
+/// Read minimum experience from adjacent counts and ranges such as 3–5 yrs.
+/// Prefer an explicit requirement over an incidental duration.
 pub fn years(hay: &str) -> (Option<i64>, Option<i64>) {
-    let mut best: Option<(i64, Option<i64>)> = None;
-
-    for (i, _) in hay.match_indices("year") {
-        // Look back a short window — long enough for "at least 3 to 5 ", short
-        // enough not to reach the previous sentence.
-        // A byte offset can split a multibyte character and panic the crawl task.
-        let prefix = &hay[..i];
-        let start = prefix
-            .char_indices()
-            .rev()
-            .nth(23)
-            .map_or(0, |(index, _)| index);
-        let window = &prefix[start..];
-
-        let nums: Vec<i64> = window
-            .split(|c: char| !c.is_ascii_digit())
-            .filter(|s| !s.is_empty())
-            .filter_map(|s| s.parse::<i64>().ok())
-            .filter(|n| (0..=30).contains(n))
-            .collect();
-        if nums.is_empty() {
+    let mut best = None;
+    for (line, kind) in clauses(hay) {
+        if kind == Requirement::Preferred {
             continue;
         }
-
-        let plus = window.contains('+')
-            || window.contains("at least")
-            || window.contains("minimum")
-            || window.contains("min ")
-            || window.contains("or more");
-
-        let found = if nums.len() >= 2 && !plus {
-            // "3-5 years", "2 to 4 years"
-            (nums[nums.len() - 2], Some(nums[nums.len() - 1]))
-        } else {
-            (*nums.last().unwrap(), None)
-        };
-
-        // Several mentions: keep the highest floor. A listing saying "2+ years
-        // of Python, 5+ years overall" is a five-year job.
-        best = Some(match best {
-            Some(b) if b.0 >= found.0 => b,
-            _ => found,
-        });
+        for unit in ["year", "yr"] {
+            for (i, _) in line.match_indices(unit) {
+                let tail = line[i + unit.len()..].trim_start_matches('s');
+                if tail.starts_with(char::is_alphabetic) {
+                    continue;
+                }
+                let Some((prefix, n)) = trailing_number(&line[..i]) else {
+                    continue;
+                };
+                let after = tail.trim_start_matches([' ', '-', '’', '\'']);
+                if [
+                    "old",
+                    "ago",
+                    "in business",
+                    "since",
+                    "history",
+                    "of history",
+                    "anniversary",
+                    "degree",
+                    "of age",
+                    "of service",
+                    "of operation",
+                    "of innovation",
+                    "of success",
+                    "vest",
+                    "contract",
+                    "warranty",
+                    "bond",
+                ]
+                .iter()
+                .any(|w| after.starts_with(w))
+                    || [
+                        "last",
+                        "past",
+                        "over the",
+                        "founded",
+                        "for over",
+                        "more than the",
+                        "next",
+                        "up to",
+                    ]
+                    .iter()
+                    .any(|w| prefix.ends_with(w))
+                {
+                    continue;
+                }
+                let start = prefix
+                    .strip_suffix(['-', '–', '—'])
+                    .or_else(|| prefix.strip_suffix("to"))
+                    .and_then(trailing_number)
+                    .map(|(_, start)| start)
+                    .filter(|v| *v <= n);
+                let (lo, hi) = start.map_or((n, None), |v| (v, Some(n)));
+                let explicit = kind == Requirement::Required
+                    || contains_any(
+                        line,
+                        &["experience", "minimum", "at least", "overall", "exp"],
+                    );
+                best = best.max(Some((explicit, lo, hi)));
+            }
+        }
     }
-
-    match best {
-        Some((lo, hi)) => (Some(lo), hi),
-        None => (None, None),
-    }
+    best.map_or((None, None), |(_, lo, hi)| (Some(lo), hi))
 }
 
 // ===================== the LLM pass =====================
@@ -1340,6 +1466,34 @@ mod tests {
         // A body full of "2024" and "10x engineers" must not produce a range.
         assert_eq!(years("founded in 2019, we are a 10x team"), (None, None));
         assert_eq!(years("experienced engineers welcome"), (None, None));
+    }
+
+    #[test]
+    fn separates_experience_from_versions_and_unrelated_durations() {
+        assert_eq!(years("c++17, 4 years of experience"), (Some(4), None));
+        assert_eq!(
+            years("for over 20 years in business. 3–5+ yrs exp"),
+            (Some(3), Some(5))
+        );
+        assert_eq!(
+            years("3yrs building apis. preferred qualifications:\n8 years of java"),
+            (Some(3), None)
+        );
+        assert_eq!(
+            years("18 years old. last 10 years. 4 year degree. 2026 year"),
+            (None, None)
+        );
+        assert_eq!(years("5+ years overall, 2 years of go"), (Some(5), None));
+    }
+
+    #[test]
+    fn a_generic_title_uses_the_best_supported_role() {
+        let facts = heuristic(&post(
+            "Software Engineer, International",
+            "Backend microservices and distributed systems on Kubernetes.",
+        ));
+        assert_eq!(facts.role.as_deref(), Some("backend"));
+        assert_eq!(facts.level, None);
     }
 
     #[test]

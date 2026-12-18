@@ -1099,6 +1099,7 @@ dependencies = [
  "blake3",
  "chrono",
  "crypto_box",
+ "ego-tree",
  "flate2",
  "futures",
  "getrandom 0.4.3",

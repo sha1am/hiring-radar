@@ -16,10 +16,14 @@ fn boundary(hay: &str, start: usize, end: usize) -> bool {
     before_ok && after_ok
 }
 
-/// `+` and `#` count as part of a word so "c++" and "c#" are not truncated to
-/// "c", but they are only word characters when a letter or digit precedes them.
 fn is_word_char(c: char) -> bool {
     c.is_alphanumeric()
+}
+
+pub fn word_count(hay: &str, needle: &str) -> usize {
+    hay.match_indices(needle)
+        .filter(|(start, _)| boundary(hay, *start, start + needle.len()))
+        .count()
 }
 
 pub fn contains_word(hay: &str, needle: &str) -> bool {

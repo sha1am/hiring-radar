@@ -272,10 +272,11 @@ pub async fn rescore_one(state: &AppState, id: i64) -> anyhow::Result<bool> {
 pub async fn rescore_all(state: &AppState) -> anyhow::Result<usize> {
     let live = state.settings().await;
     let profile = state.profile().await;
-    if !profile.is_usable() {
-        // Nothing to score against; the existing numbers are the best available.
-        return Ok(0);
-    }
+    let fallback = if profile.is_usable() {
+        None
+    } else {
+        Some(state.matcher().await)
+    };
 
     let rows = db::all_scorable(&state.pool).await?;
     let mut changed = 0usize;
@@ -286,7 +287,17 @@ pub async fn rescore_all(state: &AppState) -> anyhow::Result<usize> {
         // sharpened them, and throwing that away to re-derive from the body
         // would undo work already paid for.
         let facts = c.facts();
-        let a = crate::ats::assess(&profile, &facts, &post, &live, c.judgement());
+        let a = if let Some(matcher) = &fallback {
+            // Clearing the résumé must also remove its old verdict and gaps.
+            let (score, met) = LexicalScorer.score(&post, &live, matcher);
+            crate::ats::Assessment {
+                score,
+                met,
+                ..Default::default()
+            }
+        } else {
+            crate::ats::assess(&profile, &facts, &post, &live, c.judgement())
+        };
 
         // A row that drops below the floor stays visible rather than
         // disappearing. It is history now, and silently deleting the board
