@@ -88,6 +88,8 @@ const SCHEMA: &[&str] = &[
 
 /// Additive migrations. Only an existing column can be skipped.
 const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE seen ADD COLUMN detail_read INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE seen ADD COLUMN detail_failures INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE candidates ADD COLUMN countries TEXT",
     "ALTER TABLE candidates ADD COLUMN match_terms TEXT",
     "ALTER TABLE candidates ADD COLUMN tags TEXT",
@@ -370,6 +372,56 @@ pub async fn seen_keys(
     Ok(rows.into_iter().collect())
 }
 
+/// The Workday list and its detail endpoint are independent. A seen ID
+/// prevents duplicate alerts, but cannot prove we read the description.
+#[derive(Debug, Clone, Copy)]
+pub struct DetailHistory {
+    pub first_seen: i64,
+    pub stored: bool,
+    pub complete: bool,
+    pub failures: i64,
+}
+
+pub async fn workday_history(
+    pool: &SqlitePool,
+) -> anyhow::Result<std::collections::HashMap<String, DetailHistory>> {
+    let rows: Vec<(String, i64, bool, bool, i64, Option<String>)> = sqlx::query_as(
+        "SELECT s.urn, s.first_seen, c.id IS NOT NULL,
+            s.detail_read OR s.detail_failures >= 3 OR
+            (c.id IS NOT NULL AND (length(trim(c.body))>0 OR c.status IN ('applied','dismissed','sent'))),
+            s.detail_failures, c.url
+         FROM seen s LEFT JOIN candidates c ON c.urn=s.urn WHERE s.source='workday'"
+    ).fetch_all(pool).await?;
+    let mut history = std::collections::HashMap::with_capacity(rows.len());
+    for (urn, first_seen, stored, complete, failures, url) in rows {
+        let detail = DetailHistory {
+            first_seen,
+            stored,
+            complete,
+            failures,
+        };
+        history.insert(urn, detail);
+        // Older versions sometimes used a different ID from the detail page.
+        if let Some(url) = url.filter(|_| complete) {
+            history.insert(url, detail);
+        }
+    }
+    Ok(history)
+}
+
+pub async fn record_detail(pool: &SqlitePool, urn: &str, complete: bool) -> anyhow::Result<()> {
+    sqlx::query(
+        "UPDATE seen SET detail_read=?, detail_failures=detail_failures+?
+                  WHERE urn=? AND source='workday' AND detail_read=0",
+    )
+    .bind(complete)
+    .bind(i64::from(!complete))
+    .bind(urn)
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Records the URN. Returns true if it was newly inserted (i.e. genuinely new to us).
 pub async fn record_seen(
     pool: &SqlitePool,
@@ -448,7 +500,18 @@ pub async fn insert_candidate(
           role, level, years_min, years_max, work_mode, employment, region,
           verdict, reason, missing, dimensions, instant, countries)
          VALUES (?,?,?,?,?,?,?,?,?,?, ?, ?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?)
-         ON CONFLICT(urn) DO NOTHING",
+         ON CONFLICT(urn) DO UPDATE SET
+            body=excluded.body, location=excluded.location, countries=excluded.countries,
+            region=excluded.region, posted_at=COALESCE(excluded.posted_at,candidates.posted_at),
+            score=excluded.score, tier=excluded.tier, priority=excluded.priority,
+            match_terms=excluded.match_terms, tags=excluded.tags, role=excluded.role, level=excluded.level,
+            years_min=excluded.years_min, years_max=excluded.years_max,
+            work_mode=excluded.work_mode, employment=excluded.employment,
+            verdict=excluded.verdict, reason=excluded.reason, missing=excluded.missing,
+            dimensions=excluded.dimensions, instant=excluded.instant
+         WHERE candidates.source='workday' AND excluded.source='workday'
+           AND trim(candidates.body)='' AND excluded.body!=''
+           AND candidates.status NOT IN ('sent','applied','dismissed')",
     )
     .bind(&c.urn)
     .bind(&c.source)

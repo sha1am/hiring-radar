@@ -27,7 +27,7 @@ pub fn posted_at(display: &str, now: i64) -> Option<i64> {
         return Some(now);
     }
     if s.contains("yesterday") {
-        return Some(now - day);
+        return now.checked_sub(day);
     }
 
     // "Posted 5 Days Ago", "Posted 30+ Days Ago"
@@ -41,17 +41,34 @@ pub fn posted_at(display: &str, now: i64) -> Option<i64> {
     }
     let n: i64 = n.parse().ok()?;
 
-    if s.contains("day") {
-        Some(now - n * day)
+    let unit = if s.contains("day") {
+        day
     } else if s.contains("hour") {
-        Some(now - n * 3600)
+        3600
     } else if s.contains("minute") {
-        Some(now - n * 60)
+        60
     } else if s.contains("month") {
-        Some(now - n * 30 * day)
+        30 * day
     } else {
-        None
-    }
+        return None;
+    };
+    now.checked_sub(n.checked_mul(unit)?)
+}
+
+/// Always use the same identity before and after the detail request. A
+/// generic bullet like "Full time" must not collapse every job at a site.
+pub fn external_id(t: &Target, p: &Posting) -> Option<String> {
+    let path = p
+        .external_path
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())?;
+    let id = p
+        .bullet_fields
+        .first()
+        .map(|s| s.trim())
+        .filter(|id| id.chars().any(|c| c.is_ascii_digit()) && !id.contains(char::is_whitespace))
+        .unwrap_or(path);
+    Some(format!("{}:{id}", t.tenant))
 }
 
 /// `None` for a posting too incomplete to act on — no title, or no path to
@@ -67,15 +84,7 @@ pub fn to_post(
     let external_path = p.external_path.clone()?;
     let url = t.public_url(&external_path);
 
-    // The requisition id is stable across re-postings and re-titles; the path is
-    // not. Prefer it, and scope everything to the tenant because two companies
-    // will happily both call something R12345.
-    let req = detail
-        .as_ref()
-        .and_then(|d| d.job_req_id.clone())
-        .filter(|id| !id.is_empty())
-        .or_else(|| p.bullet_fields.first().filter(|id| !id.is_empty()).cloned())
-        .unwrap_or_else(|| external_path.clone());
+    let external_id = external_id(t, &p)?;
 
     // The detail call carries a real date. When we paid for it, use it.
     let posted = detail
@@ -102,7 +111,7 @@ pub fn to_post(
 
     Some(RawPost {
         source: SOURCE.into(),
-        external_id: format!("{}:{req}", t.tenant),
+        external_id,
         url: url.clone(),
         title,
         company: company.to_string(),
@@ -178,6 +187,21 @@ mod tests {
     fn the_req_id_is_the_identity_and_it_is_tenant_scoped() {
         let p = to_post(&target(), "Acme", posting(), None, NOW).unwrap();
         assert_eq!(p.external_id, "acme:R99");
+    }
+
+    #[test]
+    fn a_detail_response_cannot_change_the_listing_key() {
+        let mut listing = posting();
+        listing.bullet_fields = vec!["Full time".into()];
+        let id = external_id(&target(), &listing).unwrap();
+        assert!(id.contains("R99"));
+        let detail = Detail {
+            job_req_id: Some("different".into()),
+            ..Default::default()
+        };
+        let post = to_post(&target(), "Acme", listing, Some(detail), NOW).unwrap();
+        assert_eq!(id, post.external_id);
+        assert!(posted_at("Posted 9223372036854775807 Days Ago", NOW).is_none());
     }
 
     #[test]

@@ -49,6 +49,10 @@ pub struct Fetched {
     /// Total examined, including known IDs skipped before fetching descriptions.
     pub scanned: usize,
     pub posts: Vec<RawPost>,
+    /// Previously seen Workday listings with newly retrieved descriptions.
+    pub repairs: std::collections::HashMap<String, crate::db::DetailHistory>,
+    /// A skipped detail request (budget, cooldown) never uses up a retry.
+    pub detail_failures: Vec<String>,
     /// Earliest allowed next poll after a rate limit, in Unix seconds.
     pub retry_at: Option<i64>,
     pub notes: Vec<Note>,

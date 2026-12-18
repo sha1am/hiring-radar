@@ -6,13 +6,19 @@ use crate::status::Outcome;
 use crate::{classify, db};
 
 /// Turn one freshly-detected post into a scored candidate.
-/// Called only for URNs we've never seen (dedup happens in the crawl loop).
+/// A recovered Workday description keeps the original discovery time.
 ///
 /// `backfill` marks the first crawl of a source: the post is scored and stored
 /// so the radar has history to show, but lands in 'backfilled' status, which
 /// `db::eligible` excludes — so it can never fire a notification. Without this
 /// the dashboard is empty until something new is posted.
-pub async fn ingest(state: &AppState, post: RawPost, backfill: bool) -> anyhow::Result<Outcome> {
+pub async fn ingest(
+    state: &AppState,
+    post: RawPost,
+    backfill: bool,
+    repair: Option<db::DetailHistory>,
+) -> anyhow::Result<Outcome> {
+    let backfill = backfill || repair.is_some();
     // 1. Is this actually a hiring post?
     if !classify::is_hiring(&post) {
         return Ok(Outcome::NotHiring);
@@ -106,7 +112,9 @@ pub async fn ingest(state: &AppState, post: RawPost, backfill: bool) -> anyhow::
     drop(matcher);
     // Every classified post feeds the IDF corpus, including ones about to be
     // dropped — a post we don't want still tells us which terms are common.
-    state.observe_corpus(&tokenize(&post.haystack())).await;
+    if repair.is_none() {
+        state.observe_corpus(&tokenize(&post.haystack())).await;
+    }
 
     // 4. Is this one of the things you asked to be interrupted for?
     //
@@ -121,16 +129,27 @@ pub async fn ingest(state: &AppState, post: RawPost, backfill: bool) -> anyhow::
         .iter()
         .find(|w| facts.stack.iter().any(|t| t.eq_ignore_ascii_case(w.trim())));
 
-    // 5. Tier — below the floor is dropped entirely (never stored), unless it
-    //    is something you are watching for, in which case the floor is the
-    //    wrong instrument: it measures fit, and you asked by name.
-    let tier = match (Tier::from_score(score, &live), watched) {
-        (Some(t), _) => t,
-        (None, Some(_)) => Tier::Marginal,
-        (None, None) => return Ok(Outcome::BelowFloor { score }),
+    // Keep explicitly searched engineering matches on Radar even if their fit
+    // is low. This is independent from instant delivery and the alert floor.
+    let search_match = live
+        .search
+        .languages
+        .iter()
+        .any(|lang| facts.stack.contains(lang))
+        && (live.search.countries.is_empty()
+            || live
+                .search
+                .in_country(post.location.as_deref().unwrap_or_default()))
+        && (crate::enrich::engineering_title(&post.title) || facts.role.is_some());
+    let tier = match Tier::from_score(score, &live) {
+        Some(t) => t,
+        None if watched.is_some() || search_match || repair.is_some_and(|h| h.stored) => {
+            Tier::Marginal
+        }
+        None => return Ok(Outcome::BelowFloor { score }),
     };
 
-    let detected = now();
+    let detected = repair.map_or_else(now, |h| h.first_seen);
     let prio = priority(score, post.posted_at, detected, detected);
     // Settling exists to release the best of a batch rather than the first of
     // it. For a watched technology there is nothing to choose between.

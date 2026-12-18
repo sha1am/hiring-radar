@@ -49,6 +49,13 @@ class Boards(BaseHTTPRequestHandler):
             return self.reply({}, 429 if len(SEARCHES) == 1 else 200)
         if self.path.startswith("/wday/"):
             DETAILS.append(self.path)
+            if "/overflow/" in self.path:
+                number = int(self.path.rsplit("R", 1)[1])
+                language = "Python" if number < 208 else "Rust"
+                return self.reply({"jobPostingInfo": {
+                    "jobReqId": f"alternate-id-{number}",
+                    "jobDescription": f"<p>Build services in {language}</p><ul><li>3–5 years required</li></ul>"
+                }})
             return self.reply({"jobPostingInfo": {
                 "jobDescription": "Build distributed systems in Rust with Kafka and Kubernetes."
             }})
@@ -56,7 +63,7 @@ class Boards(BaseHTTPRequestHandler):
                    absolute_url="https://example.org/apply/1",
                    first_published=str(int(time.time()) - 320),
                    location={"name": "Bengaluru, India"},
-                   content="Build distributed systems using Rust, Kafka and Kubernetes.")
+                   content="&lt;p&gt;Build distributed systems using Rust, Kafka and Kubernetes.&lt;/p&gt;")
         self.reply({"jobs": [job]} if "?" in self.path else job)
 
     def do_POST(self):
@@ -72,9 +79,13 @@ class Boards(BaseHTTPRequestHandler):
         if tenant == "slow":
             SLOW.wait(12)
             return self.reply({"jobPostings": [listing(101, "Senior Software Engineer")]})
+        if tenant == "overflow":
+            return self.reply({"jobPostings": [listing(n) for n in range(200, 210)]})
         if tenant == "partial":
             if offset:
-                return self.reply({}, 403)
+                if PAGES[tenant, offset] == 1:
+                    return self.reply({}, 403)
+                return self.reply({"jobPostings": []})
             return self.reply({"jobPostings": [listing(100, "Senior Backend Engineer C++")] + [{}] * 19})
         if offset == 0:
             return self.reply({"jobPostings": [
@@ -89,7 +100,7 @@ def exercise(folder, boards):
     (folder / "config.toml").write_text((ROOT / "config.render.toml").read_text())
     (folder / "greenhouse.txt").write_text("northstar")
     (folder / "lever.txt").write_text("")
-    (folder / "workday.txt").write_text("acme:wd5:Jobs\nslow:wd5:Jobs\npartial:wd5:Jobs\ntimeout:wd5:Jobs")
+    (folder / "workday.txt").write_text("acme:wd5:Jobs\nslow:wd5:Jobs\npartial:wd5:Jobs\ntimeout:wd5:Jobs\noverflow:wd5:Jobs")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
@@ -105,6 +116,9 @@ def exercise(folder, boards):
             with sqlite3.connect(folder / "hiring.db") as db:
                 settings = json.loads(db.execute("SELECT json FROM settings").fetchone()[0])
                 settings.pop("search")
+                settings["score_floor"] = 98
+                db.execute("UPDATE candidates SET body='<p>Rust</p><p>4 yrs experience</p>' WHERE source='greenhouse'")
+                db.execute("PRAGMA user_version=0")
                 settings["settings_version"] = 1
                 db.execute("UPDATE settings SET json=?", (json.dumps(settings),))
                 db.execute("DROP VIEW matching_candidates")
@@ -154,12 +168,30 @@ def exercise(folder, boards):
                     break
                 time.sleep(0.05)
             assert SLOW.is_set(), "fast Workday company was blocked by another company"
-            assert wd["fetched"] == 43 and wd["last_success"], wd
-            assert any("page 2" in n["text"] and "403" in n["text"] for n in wd["notes"])
-            assert len(rows) == 4 and all(r["status"] == "backfilled" for r in rows), rows
+            assert wd["fetched"] == 53 and wd["last_success"], wd
+            if boot == 0:
+                assert any("page 2" in n["text"] and "403" in n["text"] for n in wd["notes"])
+            expected = 4 if boot == 0 else 6
+            assert len(rows) == expected and all(r["status"] == "backfilled" for r in rows), rows
             assert all(r["apply_target"].startswith("https://") for r in rows)
             assert len(request("/api/radar?hours=1")["items"]) == 1
-            assert len(request("/api/radar?hours=1&time=found&source=workday")["items"]) == 3
+            assert len(request("/api/radar?hours=1&time=found&source=workday")["items"]) == expected - 1
+            partial = next(r for r in rows if r["company"] == "Partial")
+            overflow = [p for p in DETAILS if "/overflow/" in p]
+            assert len(overflow) == (8 if boot == 0 else 10) == len(set(overflow)), overflow
+            assert all("<p>" not in r["excerpt"] for r in rows)
+            if boot == 0:
+                original = partial["id"], partial["detected_at"]
+                assert not partial["excerpt"]
+            else:
+                assert (partial["id"], partial["detected_at"]) == original and "Rust" in partial["excerpt"]
+                assert all("3–5 years" in r["excerpt"] for r in rows if r["company"] == "Overflow")
+                assert not wd["new_posts"], wd
+                assert next(r for r in rows if r["company"] == "Northstar")["years"] == "4+ yrs"
+                with sqlite3.connect(folder / "hiring.db") as db:
+                    assert db.execute("SELECT COUNT(*) FROM notifications").fetchone()[0] == 0
+                    assert db.execute("""SELECT COUNT(*) FROM candidates c JOIN seen s ON s.urn=c.urn
+                                         WHERE c.company='Overflow' AND c.detected_at!=s.first_seen""").fetchone()[0] == 0
             if boot == 0:
                 assert PAGES["timeout", 0] == 2
                 assert PAGES["partial", 20] == 1 and PAGES["acme", 20] == 2
@@ -175,7 +207,7 @@ def exercise(folder, boards):
                 assert request("/api/search", json.dumps(other))["search"]["languages"] == ["Go"]
                 assert not request("/api/radar?time=found")["items"]
                 request("/api/search", json.dumps(defaults))
-                assert len(request("/api/radar?time=found")["items"]) == 4
+                assert len(request("/api/radar?time=found")["items"]) == expected
             assert guest["rate_limited"] == (boot < 2)
             assert SEARCHES == ["C++ engineer", "Golang engineer"][:1 + int(boot == 2)], SEARCHES
         finally:

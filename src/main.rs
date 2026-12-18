@@ -450,17 +450,25 @@ impl CrawlProgress {
         posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
         for post in posts {
             let urn = post.urn();
-            match db::record_seen(&state.pool, &urn, name, backfill).await {
-                Ok(true) => {}
-                Ok(false) => continue,
-                Err(e) => {
-                    tracing::warn!(source = name, %e, "dedup failed, will retry next crawl");
-                    continue;
+            let repair = batch.repairs.get(&urn).copied();
+            if repair.is_none() {
+                match db::record_seen(&state.pool, &urn, name, backfill).await {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(e) => {
+                        tracing::warn!(source = name, %e, "dedup failed, will retry next crawl");
+                        continue;
+                    }
                 }
             }
-            match pipeline::ingest(state, post, backfill).await {
+            let read_detail = name == "workday" && !post.body.trim().is_empty();
+            match pipeline::ingest(state, post, backfill, repair).await {
                 Err(e) => {
                     // Allow retry without dropping a candidate already inserted.
+                    if repair.is_some() {
+                        tracing::warn!(source = name, %e, "description recovery failed");
+                        continue;
+                    }
                     if let Err(cleanup) = sqlx::query(
                         "DELETE FROM seen WHERE urn=? AND NOT EXISTS(SELECT 1 FROM candidates WHERE urn=?)"
                     ).bind(&urn).bind(&urn).execute(&state.pool).await {
@@ -469,6 +477,15 @@ impl CrawlProgress {
                     tracing::warn!(source = name, %e, "ingest failed");
                 }
                 Ok(outcome) => {
+                    if read_detail {
+                        if let Err(e) = db::record_detail(&state.pool, &urn, true).await {
+                            tracing::warn!(%e,"could not record description");
+                        }
+                    }
+                    if repair.is_some() {
+                        changed |= matches!(outcome, status::Outcome::Stored { .. });
+                        continue;
+                    }
                     self.processed += 1;
                     state
                         .with_status(name, |s| {
@@ -487,6 +504,11 @@ impl CrawlProgress {
                         changed = false;
                     }
                 }
+            }
+        }
+        for urn in batch.detail_failures {
+            if let Err(e) = db::record_detail(&state.pool, &urn, false).await {
+                tracing::warn!(%e,"could not record description retry");
             }
         }
         // Flush the tail even when the next board takes minutes to finish.

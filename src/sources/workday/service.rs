@@ -3,13 +3,14 @@
 use super::client::{Client, Posting, PAGE_SIZE};
 use super::parse;
 use super::target::{self, Target};
+use crate::db::DetailHistory;
 use crate::model::RawPost;
 use crate::settings::Settings;
 use crate::sources::common::companies;
 use crate::sources::{Fetched, JobSource};
 use futures::{stream, StreamExt};
 use sqlx::SqlitePool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Pages per tenant per crawl. 10 pages is 200 openings, which covers all but
 /// the largest employers; the cap exists so one company with four thousand
@@ -70,7 +71,7 @@ impl JobSource for Workday {
 
         let now = crate::model::now();
 
-        let seen = crate::db::seen_keys(&self.pool, parse::SOURCE).await?;
+        let seen = crate::db::workday_history(&self.pool).await?;
         // Parallelize across companies. Keep requests within a site sequential.
         let mut responses = stream::iter(entries)
             .map(|entry| {
@@ -99,11 +100,11 @@ impl Workday {
         t: &Target,
         settings: &Settings,
         now: i64,
-        seen: &HashSet<String>,
+        seen: &HashMap<String, DetailHistory>,
         out: &mut Fetched,
     ) {
         let days = settings.workday_lookback_days.max(1);
-        let cutoff = now - days * 86_400;
+        let cutoff = now.saturating_sub(days.saturating_mul(86_400));
         let company = parse::company_for(t);
         let mut pending = Vec::new();
         let mut ids = HashSet::new();
@@ -151,15 +152,35 @@ impl Workday {
                 if when.is_some_and(|time| time < cutoff) {
                     continue;
                 }
-                let req = p
-                    .bullet_fields
-                    .first()
-                    .filter(|id| !id.is_empty())
-                    .unwrap_or(path);
-                let key = RawPost::key(parse::SOURCE, &format!("{}:{req}", t.tenant));
-                if !seen.contains(&key) && ids.insert(key) {
-                    pending.push((p, when));
+                let Some(id) = parse::external_id(t, &p) else {
+                    continue;
+                };
+                let key = RawPost::key(parse::SOURCE, &id);
+                let history = seen.get(&key).copied();
+                if history.is_some_and(|h| h.complete)
+                    || seen.contains_key(&t.public_url(path))
+                    || !ids.insert(key.clone())
+                {
+                    continue;
                 }
+                let (country, language, target, nearby, engineering) =
+                    detail_priority(&p, settings);
+                let relevant =
+                    target || language || engineering || history.is_some_and(|h| h.stored);
+                if history.is_some() && !relevant {
+                    continue;
+                }
+                let rank = (
+                    country,
+                    relevant,
+                    history.is_none(),
+                    language,
+                    target,
+                    nearby,
+                    std::cmp::Reverse(history.map_or(0, |h| h.failures)),
+                    when,
+                );
+                pending.push((rank, key, p, history));
             }
             // The reported total can collapse to zero on page two.
             if short {
@@ -171,44 +192,80 @@ impl Workday {
         // Spend the limited detail requests on relevant jobs across all pages.
         // Keep the other cards too. After a page failure don't hit the same
         // host again for descriptions in this cycle.
-        pending.sort_by_cached_key(|(p, when)| {
-            std::cmp::Reverse((detail_priority(p, settings), *when))
-        });
+        pending.sort_by_key(|(rank, ..)| std::cmp::Reverse(*rank));
         let mut budget = if out.notes.is_empty() {
             DETAIL_BUDGET
         } else {
             0
         };
-        for (p, _) in pending {
+        for (rank, key, p, history) in pending {
+            let mut attempted = budget > 0 && rank.1;
+            if !attempted && history.is_some() {
+                continue;
+            }
             let mut detail = None;
-            if budget > 0 {
+            if attempted {
                 budget -= 1;
                 let path = p.external_path.as_deref().expect("validated above");
                 match self.client.detail(t, path).await {
-                    Ok(d) => detail = Some(d),
+                    Ok(d) => {
+                        // Deduplicate older snapshots keyed by the detail ID.
+                        if history.is_none()
+                            && d.job_req_id.as_deref().is_some_and(|id| {
+                                let legacy =
+                                    RawPost::key(parse::SOURCE, &format!("{}:{id}", t.tenant));
+                                legacy != key && seen.contains_key(&legacy)
+                            })
+                        {
+                            continue;
+                        }
+                        detail = Some(d);
+                    }
                     Err(error) => {
-                        if error.status() == Some(reqwest::StatusCode::TOO_MANY_REQUESTS) {
+                        if let Some(status) =
+                            error.status().filter(|s| matches!(s.as_u16(), 403 | 429))
+                        {
                             budget = 0;
+                            attempted = false;
                             out.fail(format!(
-                                "{} · HTTP 429 on descriptions. Showing available listings.",
-                                t.label()
+                                "{} · HTTP {} on descriptions. Showing available listings.",
+                                t.label(),
+                                status
                             ));
                         }
                         tracing::debug!(target = %t.label(), %error, "workday detail failed");
                     }
                 }
             }
-            if let Some(post) = parse::to_post(t, &company, p, detail, now) {
-                if post.posted_at.is_none_or(|time| time >= cutoff) {
-                    out.posts.push(post);
+            let Some(mut post) = parse::to_post(t, &company, p, detail, now) else {
+                continue;
+            };
+            if post.posted_at.is_some_and(|time| time < cutoff) {
+                if history.is_some() {
+                    out.detail_failures.push(key);
                 }
+                continue;
             }
+            if post.body.trim().is_empty() {
+                if attempted {
+                    out.detail_failures.push(key);
+                }
+                if history.is_some() {
+                    continue;
+                }
+            } else if let Some(h) = history {
+                // Relative "today" rolls forward on every retry.
+                post.posted_at = post.posted_at.map(|date| date.min(h.first_seen));
+                out.repairs.insert(key, h);
+            }
+            out.posts.push(post);
         }
         if out.notes.is_empty() {
             out.ok(format!(
-                "{}: {} unseen in last {days}d of {} listed ({pages} page{}{})",
+                "{}: {} new, {} descriptions recovered in last {days}d of {} listed ({pages} page{}{})",
                 t.label(),
-                out.posts.len(),
+                out.posts.len()-out.repairs.len(),
+                out.repairs.len(),
                 out.scanned,
                 if pages == 1 { "" } else { "s" },
                 if truncated { ", page limit hit" } else { "" },
