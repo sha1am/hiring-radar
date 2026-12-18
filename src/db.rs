@@ -67,6 +67,10 @@ const SCHEMA: &[&str] = &[
         strikes INTEGER NOT NULL,
         retry_at INTEGER NOT NULL
     )",
+    // The settings row and this compact index are changed in one transaction.
+    "CREATE TABLE IF NOT EXISTS search_filters (
+       kind TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(kind,value)
+    )",
     // Runtime settings: one row, JSON. config.toml is read-only in the
     // container, so this is where live edits land.
     "CREATE TABLE IF NOT EXISTS settings (
@@ -84,6 +88,7 @@ const SCHEMA: &[&str] = &[
 
 /// Applied on every boot, failures ignored — see connect().
 const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE candidates ADD COLUMN countries TEXT",
     "ALTER TABLE candidates ADD COLUMN match_terms TEXT",
     "ALTER TABLE candidates ADD COLUMN tags TEXT",
     // Structured facts, from the heuristics at ingest and refined by the LLM
@@ -172,7 +177,56 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
             tracing::debug!(%e, stmt, "migration skipped (already applied?)");
         }
     }
+    // Restrict the radar before sorting/limiting. Keep the original rows so a
+    // change of scope takes effect immediately, including on a warm database.
+    sqlx::query(
+        "CREATE VIEW IF NOT EXISTS matching_candidates AS SELECT c.* FROM candidates c
+         WHERE (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
+                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
+                           AND instr(c.countries, ','||value||',') > 0))
+           AND (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='language')
+                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
+                           AND instr(c.tags, ','||value||',') > 0))",
+    )
+    .execute(&pool)
+    .await?;
+    backfill_search(&pool).await?;
     Ok(pool)
+}
+
+/// Re-read the original text once for databases that predate the search tab.
+/// Keep model-derived tags where a listing has already been enriched.
+async fn backfill_search(pool: &SqlitePool) -> anyhow::Result<()> {
+    let rows = sqlx::query_as::<_, Candidate>("SELECT * FROM candidates WHERE countries IS NULL")
+        .fetch_all(pool)
+        .await?;
+    if rows.is_empty() {
+        return Ok(());
+    }
+    let mut tx = pool.begin().await?;
+    for c in rows {
+        let mut tags = crate::tags::extract(&format!("{}\n{}", c.title, c.body));
+        if c.enriched_at.is_some() {
+            tags.extend(c.facts().stack);
+            tags.sort();
+            tags.dedup();
+        }
+        sqlx::query("UPDATE candidates SET countries=?, tags=? WHERE id=?")
+            .bind(country_index(c.location.as_deref()))
+            .bind(crate::tags::encode(&tags))
+            .bind(c.id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
+}
+
+fn country_index(location: Option<&str>) -> String {
+    format!(
+        ",{},",
+        crate::geo::country_codes(location.unwrap_or_default()).join(",")
+    )
 }
 
 /// Load the persisted IDF corpus.
@@ -243,14 +297,31 @@ pub async fn load_settings(pool: &SqlitePool) -> anyhow::Result<Option<crate::se
 
 pub async fn save_settings(pool: &SqlitePool, s: &crate::settings::Settings) -> anyhow::Result<()> {
     let json = serde_json::to_string(s)?;
+    let mut tx = pool.begin().await?;
     sqlx::query(
         "INSERT INTO settings (id, json, updated_at) VALUES (1, ?, ?)
          ON CONFLICT(id) DO UPDATE SET json = excluded.json, updated_at = excluded.updated_at",
     )
     .bind(json)
     .bind(now())
-    .execute(pool)
+    .execute(&mut *tx)
     .await?;
+    sqlx::query("DELETE FROM search_filters")
+        .execute(&mut *tx)
+        .await?;
+    for (kind, values) in [
+        ("country", &s.search.countries),
+        ("language", &s.search.languages),
+    ] {
+        for value in values {
+            sqlx::query("INSERT INTO search_filters(kind,value) VALUES(?,?)")
+                .bind(kind)
+                .bind(value)
+                .execute(&mut *tx)
+                .await?;
+        }
+    }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -352,8 +423,8 @@ pub async fn insert_candidate(
           detected_at, posted_at, expires_at, settle_until, apply_kind, apply_target,
           draft_subject, draft_body, match_terms, tags,
           role, level, years_min, years_max, work_mode, employment, region,
-          verdict, reason, missing, dimensions, instant)
-         VALUES (?,?,?,?,?,?,?,?,?,?, ?, ?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?)
+          verdict, reason, missing, dimensions, instant, countries)
+         VALUES (?,?,?,?,?,?,?,?,?,?, ?, ?,?,?,?,?,?,?,?,?,?, ?,?,?,?,?,?,?, ?,?,?,?, ?,?)
          ON CONFLICT(urn) DO NOTHING",
     )
     .bind(&c.urn)
@@ -389,6 +460,7 @@ pub async fn insert_candidate(
     .bind(&c.missing)
     .bind(&c.dimensions)
     .bind(c.instant)
+    .bind(country_index(c.location.as_deref()))
     .execute(pool)
     .await?;
     Ok(())
@@ -432,7 +504,7 @@ pub async fn eligible(pool: &SqlitePool) -> anyhow::Result<Vec<Candidate>> {
         // `instant = 1` is the second way in: a posting naming something on the
         // watch list is released whatever it scored, because you asked for it
         // by name rather than by fit.
-        "SELECT * FROM candidates
+        "SELECT * FROM matching_candidates
          WHERE status = 'scored' AND (tier != 'marginal' OR instant = 1)
            AND settle_until <= ? AND expires_at > ?
          ORDER BY priority DESC",
@@ -575,7 +647,7 @@ impl RadarWindow {
 /// Opt-in phone delivery can skip settling but never includes first-run history.
 pub async fn fresh_matches(pool: &SqlitePool, floor: f64) -> anyhow::Result<Vec<Candidate>> {
     Ok(sqlx::query_as::<_, Candidate>(&format!(
-        "SELECT * FROM candidates WHERE {} AND status='scored' AND expires_at>unixepoch()
+        "SELECT * FROM matching_candidates WHERE {} AND status='scored' AND expires_at>unixepoch()
          AND (instant=1 OR score>=?) ORDER BY posted_at DESC, score DESC, id DESC",
         RadarWindow::new(1, false).predicate()
     ))
@@ -646,7 +718,7 @@ pub async fn recent_filtered(
     // Leaving those rows on the board makes the dismiss button look like it did
     // nothing. They stay reachable by asking for them in the status filter.
     let sql = format!(
-        "SELECT * FROM candidates
+        "SELECT * FROM matching_candidates
          WHERE {window}
            AND (? = '' OR source = ?)
            AND (? = '' OR status = ?)
@@ -716,7 +788,7 @@ pub async fn tag_facets(
     let cutoff = range.cutoff;
     let window = range.predicate();
     let rows: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT tags FROM candidates
+        "SELECT tags FROM matching_candidates
          WHERE {window} AND tags IS NOT NULL AND tags != ''"
     ))
     .bind(cutoff)
@@ -745,14 +817,14 @@ pub async fn radar_facets(
     let cutoff = range.cutoff;
     let window = range.predicate();
     let sources: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT DISTINCT source FROM candidates
+        "SELECT DISTINCT source FROM matching_candidates
          WHERE {window} ORDER BY source"
     ))
     .bind(cutoff)
     .fetch_all(pool)
     .await?;
     let statuses: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT DISTINCT status FROM candidates
+        "SELECT DISTINCT status FROM matching_candidates
          WHERE {window} ORDER BY status"
     ))
     .bind(cutoff)
@@ -767,7 +839,7 @@ pub async fn radar_facets(
 /// How many rows the radar is holding, for the dashboard counter.
 pub async fn recent_count(pool: &SqlitePool, range: RadarWindow) -> anyhow::Result<i64> {
     let (n,): (i64,) = sqlx::query_as(&format!(
-        "SELECT COUNT(*) FROM candidates WHERE {}",
+        "SELECT COUNT(*) FROM matching_candidates WHERE {}",
         range.predicate()
     ))
     .bind(range.cutoff)
@@ -805,7 +877,7 @@ pub async fn purge_outside_locations(
     pool: &SqlitePool,
     s: &crate::settings::Settings,
 ) -> anyhow::Result<u64> {
-    if s.location_policy != "require" || s.locations.is_empty() {
+    if !s.search.countries.is_empty() || s.location_policy != "require" || s.locations.is_empty() {
         return Ok(0);
     }
     let rows = sqlx::query_as::<_, Candidate>(
@@ -1002,7 +1074,7 @@ pub async fn outbox(
     limit: i64,
 ) -> anyhow::Result<Vec<Candidate>> {
     let rows = sqlx::query_as::<_, Candidate>(
-        "SELECT * FROM candidates
+        "SELECT * FROM matching_candidates
          WHERE score >= ?
            AND status NOT IN ('sent','applied','dismissed','expired')
          ORDER BY score DESC, COALESCE(posted_at, detected_at) DESC
@@ -1017,7 +1089,7 @@ pub async fn outbox(
 
 pub async fn outbox_count(pool: &SqlitePool, min_score: f64) -> anyhow::Result<i64> {
     let (n,): (i64,) = sqlx::query_as(
-        "SELECT COUNT(*) FROM candidates
+        "SELECT COUNT(*) FROM matching_candidates
          WHERE score >= ? AND status NOT IN ('sent','applied','dismissed','expired')",
     )
     .bind(min_score)
@@ -1029,7 +1101,7 @@ pub async fn outbox_count(pool: &SqlitePool, min_score: f64) -> anyhow::Result<i
 /// Cards currently awaiting your action on the dashboard.
 pub async fn active(pool: &SqlitePool) -> anyhow::Result<Vec<Candidate>> {
     let rows = sqlx::query_as::<_, Candidate>(
-        "SELECT * FROM candidates WHERE status = 'notified' ORDER BY notified_at DESC",
+        "SELECT * FROM matching_candidates WHERE status = 'notified' ORDER BY notified_at DESC",
     )
     .fetch_all(pool)
     .await?;
@@ -1038,7 +1110,7 @@ pub async fn active(pool: &SqlitePool) -> anyhow::Result<Vec<Candidate>> {
 
 pub async fn digest_batch(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Candidate>> {
     let rows = sqlx::query_as::<_, Candidate>(
-        "SELECT * FROM candidates
+        "SELECT * FROM matching_candidates
          WHERE status = 'scored' AND tier = 'marginal' AND instant = 0
            AND expires_at > ?
          ORDER BY priority DESC LIMIT ?",
@@ -1071,7 +1143,7 @@ pub async fn mark_digested(pool: &SqlitePool, ids: &[i64]) -> anyhow::Result<()>
 /// an hour ago matters more than the one from Tuesday.
 pub async fn unenriched(pool: &SqlitePool, limit: i64) -> anyhow::Result<Vec<Candidate>> {
     let rows = sqlx::query_as::<_, Candidate>(
-        "SELECT * FROM candidates
+        "SELECT * FROM matching_candidates
          WHERE enriched_at IS NULL
          ORDER BY COALESCE(posted_at, detected_at) DESC
          LIMIT ?",
@@ -1161,9 +1233,10 @@ pub async fn llm_usage(pool: &SqlitePool) -> anyhow::Result<(i64, i64, i64)> {
 
 /// How many rows are still waiting, for the status panel.
 pub async fn unenriched_count(pool: &SqlitePool) -> anyhow::Result<i64> {
-    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM candidates WHERE enriched_at IS NULL")
-        .fetch_one(pool)
-        .await?;
+    let (n,): (i64,) =
+        sqlx::query_as("SELECT COUNT(*) FROM matching_candidates WHERE enriched_at IS NULL")
+            .fetch_one(pool)
+            .await?;
     Ok(n)
 }
 
@@ -1192,7 +1265,7 @@ pub async fn fact_facets(
     let cutoff = range.cutoff;
     let window = range.predicate();
     let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
-        "SELECT {column}, COUNT(*) FROM candidates
+        "SELECT {column}, COUNT(*) FROM matching_candidates
          WHERE {window} AND {column} IS NOT NULL AND {column} != ''
          GROUP BY {column} ORDER BY COUNT(*) DESC"
     ))
@@ -1249,7 +1322,7 @@ pub async fn common_gaps(
     let cutoff = range.cutoff;
     let window = range.predicate();
     let rows: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT missing FROM candidates
+        "SELECT missing FROM matching_candidates
          WHERE {window}
            AND COALESCE(missing, '') != ''
            AND status NOT IN ('dismissed', 'applied', 'sent', 'expired')"
@@ -1288,7 +1361,7 @@ pub async fn set_assessment(
     sqlx::query(
         "UPDATE candidates
          SET score = ?, tier = ?, verdict = ?, reason = ?, missing = ?, dimensions = ?,
-             instant = ?
+             instant = ?, match_terms = ?
          WHERE id = ?",
     )
     .bind(a.score)
@@ -1298,6 +1371,7 @@ pub async fn set_assessment(
     .bind(crate::tags::encode(&a.missing))
     .bind(serde_json::to_string(&a.dimensions).ok())
     .bind(instant)
+    .bind(a.met.join(", "))
     .bind(id)
     .execute(pool)
     .await?;
@@ -1353,7 +1427,7 @@ mod tests {
                     .expect("test database")
             })
             .await;
-        for t in ["notifications", "candidates"] {
+        for t in ["notifications", "candidates", "search_filters", "settings"] {
             sqlx::query(&format!("DELETE FROM {t}"))
                 .execute(pool)
                 .await
@@ -1493,6 +1567,50 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["old", "first"]
         );
+    }
+
+    #[tokio::test]
+    async fn active_search_applies_before_limits_and_preserves_other_countries() {
+        let (_serial, pool) = fixture().await;
+        for (urn, location, tags) in [
+            ("india", "Bengaluru", ",C++,"),
+            ("remote", "Remote - India", ",Go,"),
+            ("other", "Seattle, United States", ",Rust,"),
+            ("unknown", "Remote", ",Go,"),
+            ("wrong", "Pune", ",Java,"),
+            ("empty", "India", ""),
+        ] {
+            insert_at(pool, urn, location, "scored").await;
+            sqlx::query("UPDATE candidates SET tags=? WHERE urn=?")
+                .bind(tags)
+                .bind(urn)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let mut settings = india_only();
+        settings.search = crate::search::Search::india();
+        save_settings(pool, &settings).await.unwrap();
+        let window = RadarWindow::new(24, true);
+        assert_eq!(recent_count(pool, window).await.unwrap(), 2);
+        assert_eq!(
+            recent_filtered(pool, window, &RadarFilter::default(), 1)
+                .await
+                .unwrap()[0]
+                .urn,
+            "remote"
+        );
+        assert_eq!(tag_facets(pool, window).await.unwrap().len(), 2);
+        assert_eq!(outbox_count(pool, 0.).await.unwrap(), 2);
+        assert_eq!(eligible(pool).await.unwrap().len(), 2);
+        assert_eq!(purge_outside_locations(pool, &settings).await.unwrap(), 0);
+        settings.search.countries = vec!["US".into()];
+        save_settings(pool, &settings).await.unwrap();
+        assert_eq!(recent_count(pool, window).await.unwrap(), 1);
+        assert_eq!(eligible(pool).await.unwrap()[0].urn, "other");
+        settings.search = Default::default();
+        save_settings(pool, &settings).await.unwrap();
+        assert_eq!(recent_count(pool, window).await.unwrap(), 6);
     }
 
     fn india_only() -> crate::settings::Settings {

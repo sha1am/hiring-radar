@@ -27,6 +27,13 @@ const TECH: &[(&str, &str)] = &[
     ("typescript", "TypeScript"),
     ("javascript", "JavaScript"),
     ("c++", "C++"),
+    ("cpp", "C++"),
+    ("c++11", "C++"),
+    ("c++14", "C++"),
+    ("c++17", "C++"),
+    ("c++20", "C++"),
+    ("c++23", "C++"),
+    ("c++26", "C++"),
     ("c#", "C#"),
     ("ruby", "Ruby"),
     ("php", "PHP"),
@@ -105,6 +112,10 @@ const TECH: &[(&str, &str)] = &[
 const GO_COMPANIONS: &[&str] = &[
     "golang",
     "goroutine",
+    "goroutines",
+    "go backend engineer",
+    "golang developer",
+    "go software engineer",
     "gin",
     "fiber",
     "gorm",
@@ -139,8 +150,19 @@ pub fn extract(text: &str) -> Vec<String> {
     // Go, carefully.
     if !out.iter().any(|t| t == "Go") {
         let go_word = contains_word(&hay, "go");
-        let companion = GO_COMPANIONS.iter().any(|c| hay.contains(c));
-        if go_word && companion {
+        let companion = GO_COMPANIONS.iter().any(|c| contains_word(&hay, c));
+        let list_item = hay
+            .split([',', '/', '|', '(', ')', ':', ';', '.', '\n'])
+            .any(|part| part.trim() == "go");
+        let alongside_language = go_word
+            && out.iter().filter(|s| is_language(s)).any(|s| {
+                let name = s.to_lowercase();
+                ["and", "or"].iter().any(|word| {
+                    contains_word(&hay, &format!("go {word} {name}"))
+                        || contains_word(&hay, &format!("{name} {word} go"))
+                })
+            });
+        if go_word && (companion || list_item || alongside_language) {
             out.push("Go".to_string());
         }
     }
@@ -284,6 +306,17 @@ mod tests {
     }
 
     /// The failure that makes a Go chip useless: English.
+    #[test]
+    fn language_lists_and_versioned_cpp_are_recognized() {
+        assert_eq!(
+            extract("Languages: Go, C++17 / Rust"),
+            ["C++", "Go", "Rust"]
+        );
+        assert!(extract("Engineer for go-to-market teams").is_empty());
+        assert!(extract("Cloud engineer ready to go").is_empty());
+        assert!(extract("Engineer working with Go or Rust").contains(&"Go".into()));
+    }
+
     #[test]
     fn bare_go_needs_corroboration() {
         assert!(!extract("ready to go and a real go-getter").contains(&"Go".to_string()));

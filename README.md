@@ -17,6 +17,25 @@ posting can appear here when its board is first scanned. The row shows the
 source date alongside the discovery time. Open **Job details** for an available
 summary or excerpt. The selected time range and filters are bookmarkable.
 
+### Search and résumé matching
+
+Open **Search** to set active countries and programming languages. The initial
+selection is India with C++, Golang and Rust. A job qualifies when its location
+matches any selected country and its title or description mentions any selected
+language. Remote jobs need a country or recognized place. Clear a group to
+remove its search restriction. The corresponding older location or stack rules
+in Settings then apply. Changing Search keeps the retained jobs available.
+
+LinkedIn guest searches rotate through the selected country and language
+combinations. With both groups cleared, custom queries resume. Workday uses
+these preferences to prioritize description requests. The Radar, Queue, Outbox
+and alert queries use the same filters before sorting and pagination.
+
+In **Job details**, review the score breakdown, résumé matches and gaps.
+The search criteria never count as résumé evidence. Scoring runs locally by
+default. Language aliases, explicit alternatives and required or preferred
+phrasing are interpreted heuristically and can be imperfect.
+
 ### Phone alerts
 
 1. Open **Settings → First-hour phone alerts → Generate a topic**.
@@ -243,11 +262,14 @@ role fits. A flat sum let years, level and location — three things true of you
 wherever you apply — carry a frontend posting to 49 for a backend engineer, and
 nobody is hired for a frontend role because they live in the right city.
 
-Languages count double inside the stack: swapping Postgres for MySQL is a
-Monday, swapping Go for Scala is a quarter. Years are a slope rather than a gate
-— one short is 0.8, two is 0.55 — because "5+ years" has never once meant a
-person with four was turned away. Roles have neighbours: SRE and devops are 0.9
-of each other, backend and frontend 0.2.
+Languages carry twice the weight of other technologies. Within that comparison,
+a skill mentioned in the title has twice its usual weight, a required skill
+has 1.5 times its weight and an optional skill has 0.3 times its weight.
+A matched skill in work or projects gets full credit. A match confined to a
+skills list gets 85% when the résumé also contains work evidence. A listing
+that explicitly accepts Go or Rust needs only one of those languages. Optional
+skills never appear as gaps. Experience shortfalls and related roles receive
+partial credit.
 
 Out of it comes a verdict — apply, stretch, reach, skip — which is allowed to
 disagree with the number: a posting can score 91 and still be a stretch because

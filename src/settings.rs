@@ -14,6 +14,8 @@ use serde::{Deserialize, Serialize};
 /// someone's whole configuration to defaults.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Settings {
+    #[serde(default)]
+    pub search: crate::search::Search,
     // ---- who you are / what you want ----
     #[serde(default)]
     pub titles: Vec<String>,
@@ -260,7 +262,7 @@ fn def_stack_policy() -> String {
 }
 
 /// The newest set of one-time corrections. See `Settings::migrate`.
-pub const CURRENT_VERSION: i64 = 1;
+pub const CURRENT_VERSION: i64 = 2;
 
 /// Whether every entry names a place inside one country.
 ///
@@ -308,6 +310,7 @@ impl Settings {
     /// an empty database.
     pub fn from_config(c: &Config) -> Self {
         Self {
+            search: crate::search::Search::india(),
             titles: c.profile.titles.clone(),
             keywords: c.profile.keywords.clone(),
             locations: c.profile.locations.clone(),
@@ -540,6 +543,9 @@ impl Settings {
             changed = true;
         }
 
+        if self.settings_version < 2 {
+            self.search = crate::search::Search::india();
+        }
         if self.settings_version != CURRENT_VERSION {
             self.settings_version = CURRENT_VERSION;
             changed = true;

@@ -41,7 +41,7 @@ export function useEvents(onTick: () => void, debounceMs = 400) {
   }, [debounceMs])
 }
 
-export const VIEWS = ['queue', 'radar', 'outbox', 'status', 'settings'] as const
+export const VIEWS = ['queue', 'radar', 'search', 'outbox', 'status', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
 /// Which tab is showing, kept in the URL hash.

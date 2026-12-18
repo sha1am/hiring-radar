@@ -43,7 +43,9 @@ class Boards(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.startswith("/search?"):
-            SEARCHES.append(parse_qs(urlsplit(self.path).query)["keywords"][0])
+            query = parse_qs(urlsplit(self.path).query)
+            assert query["location"] == ["India"]
+            SEARCHES.append(query["keywords"][0])
             return self.reply({}, 429 if len(SEARCHES) == 1 else 200)
         if self.path.startswith("/wday/"):
             DETAILS.append(self.path)
@@ -73,7 +75,7 @@ class Boards(BaseHTTPRequestHandler):
         if tenant == "partial":
             if offset:
                 return self.reply({}, 403)
-            return self.reply({"jobPostings": [listing(100)] + [{}] * 19})
+            return self.reply({"jobPostings": [listing(100, "Senior Backend Engineer C++")] + [{}] * 19})
         if offset == 0:
             return self.reply({"jobPostings": [
                 listing(n, "Recruiter") for n in range(20)
@@ -98,6 +100,17 @@ def exercise(folder, boards):
                RADAR_ACCESS_SHA256=hashlib.sha256(KEY.encode()).hexdigest())
 
     for boot in range(3):
+        if boot == 1:
+            # Simulate an existing database before search filters were added.
+            with sqlite3.connect(folder / "hiring.db") as db:
+                settings = json.loads(db.execute("SELECT json FROM settings").fetchone()[0])
+                settings.pop("search")
+                settings["settings_version"] = 1
+                db.execute("UPDATE settings SET json=?", (json.dumps(settings),))
+                db.execute("DROP VIEW matching_candidates")
+                db.execute("DROP TABLE search_filters")
+                db.execute("ALTER TABLE candidates DROP COLUMN countries")
+                db.execute("UPDATE candidates SET tags=NULL")
         if boot == 2:
             # Expire the fixture cooldown without sleeping for two hours.
             with sqlite3.connect(folder / "hiring.db") as db:
@@ -109,9 +122,10 @@ def exercise(folder, boards):
         def request(path, body=None):
             conn = http.client.HTTPConnection(addr, timeout=4)
             try:
-                conn.request("POST" if body else "GET", path, body, headers)
+                method = "PUT" if path == "/api/search" and body else "POST" if body else "GET"
+                conn.request(method, path, body, headers)
                 res = conn.getresponse()
-                if body:
+                if path == "/login":
                     assert res.status == 303, res.status
                     headers["Cookie"] = res.getheader("Set-Cookie").split(";")[0]
                 else:
@@ -152,8 +166,18 @@ def exercise(folder, boards):
                 calls = [p for p in DETAILS if "/acme/" in p]
                 assert len(calls) <= 8 and calls[0].endswith("/R99"), calls
                 assert guest["next_run"] >= started + 7200
+            defaults = {"countries": ["IN"], "languages": ["C++", "Go", "Rust"]}
+            assert request("/api/search")["search"] == defaults
+            assert state["search"] == defaults
+            if boot == 1:
+                headers["Content-Type"] = "application/json"
+                other = {"countries": ["DE"], "languages": ["Golang"]}
+                assert request("/api/search", json.dumps(other))["search"]["languages"] == ["Go"]
+                assert not request("/api/radar?time=found")["items"]
+                request("/api/search", json.dumps(defaults))
+                assert len(request("/api/radar?time=found")["items"]) == 4
             assert guest["rate_limited"] == (boot < 2)
-            assert SEARCHES == ["golang backend", "rust engineer"][:1 + int(boot == 2)], SEARCHES
+            assert SEARCHES == ["C++ engineer", "Golang engineer"][:1 + int(boot == 2)], SEARCHES
         finally:
             proc.terminate()
             proc.wait(timeout=5)

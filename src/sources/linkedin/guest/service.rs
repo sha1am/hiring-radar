@@ -40,7 +40,8 @@ impl JobSource for LinkedInGuest {
         if !s.linkedin_guest_enabled {
             return Ok(out);
         }
-        if s.linkedin_queries.is_empty() {
+        let queries = s.search.queries(&s.linkedin_queries);
+        if queries.is_empty() {
             out.info("no queries configured");
             return Ok(out);
         }
@@ -58,9 +59,9 @@ impl JobSource for LinkedInGuest {
             return Ok(out);
         }
 
-        let count = s.linkedin_queries.len();
+        let count = queries.len();
         let index = cursor as usize % count;
-        let q = &s.linkedin_queries[index];
+        let q = &queries[index];
         let strikes = match self.client.search(&q.keywords, &q.location).await {
             Err(SearchError::Limited(until)) => {
                 let retry_at = cooldown(now(), strikes, until);

@@ -1,4 +1,4 @@
-import type { Bootstrap, Filters, LogEntry, OutboxPage, RadarPage, Settings, Status } from './types'
+import type { Bootstrap, Filters, LogEntry, OutboxPage, RadarPage, Search, SearchOptions, Settings, Status } from './types'
 
 /// Every call goes through here so failures have one shape.
 ///
@@ -53,6 +53,9 @@ export const getBootstrap = (f: Filters, signal?: AbortSignal) => req<Bootstrap>
 export const getRadar = (f: Filters, signal?: AbortSignal) => req<RadarPage>(`/api/radar?${toQuery(f)}`, { signal })
 export const getStatus = () => req<Status>('/api/status')
 export const getOutbox = () => req<OutboxPage>('/api/outbox')
+export const getSearch = () => req<SearchOptions>('/api/search')
+export const putSearch = (search: Search) =>
+  req<SearchOptions>('/api/search', { method: 'PUT', body: JSON.stringify(search) })
 export const getSettings = () => req<Settings>('/api/settings')
 
 /// Recent warnings and errors. `text` is rendered server-side so what lands in

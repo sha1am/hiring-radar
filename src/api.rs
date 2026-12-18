@@ -36,6 +36,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/queue", get(queue))
         .route("/api/outbox", get(outbox))
         .route("/api/status", get(status))
+        .route("/api/search", get(get_search).put(put_search))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/candidate/:id/send", post(send))
         .route("/api/candidate/:id/dismiss", post(dismiss))
@@ -489,6 +490,7 @@ pub struct SettingsDto {
 
 #[derive(Serialize, Debug)]
 pub struct Bootstrap {
+    pub search: crate::search::Search,
     pub status: StatusDto,
     pub queue: Vec<CardDto>,
     pub radar: RadarPage,
@@ -516,6 +518,7 @@ async fn bootstrap(
     let live = st.settings().await;
     let window = radar_window(&q, &live);
     Json(Bootstrap {
+        search: live.search.clone(),
         status: status_dto(&st, window).await,
         queue: db::active(&st.pool)
             .await
@@ -560,6 +563,47 @@ async fn status(
     Json(status_dto(&st, window).await)
 }
 
+async fn get_search(State(st): State<AppState>) -> impl IntoResponse {
+    let live = st.settings().await;
+    Json(serde_json::json!({
+        "search": live.search,
+        "countries": crate::geo::countries(),
+        "languages": crate::tags::LANGUAGES,
+        "has_resume": live.has_resume(),
+        "profile": st.profile().await.as_ref()
+    }))
+}
+
+async fn put_search(
+    State(st): State<AppState>,
+    Json(mut search): Json<crate::search::Search>,
+) -> impl IntoResponse {
+    if let Err(error) = search.validate() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({"error":error})),
+        )
+            .into_response();
+    }
+    let mut live = st.settings().await.as_ref().clone();
+    live.search = search;
+    if let Err(e) = db::save_settings(&st.pool, &live).await {
+        tracing::warn!(%e, "search preferences save failed");
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({"error":"Could not save search"})),
+        )
+            .into_response();
+    }
+    st.set_settings(live).await;
+    if let Err(e) = crate::pipeline::rescore_all(&st).await {
+        tracing::warn!(%e, "re-score after search change failed");
+        return (StatusCode::INTERNAL_SERVER_ERROR, Json(serde_json::json!({"error":"Search was saved but rescoring did not finish. Please retry."}))).into_response();
+    }
+    st.notify_ui();
+    get_search(State(st)).await.into_response()
+}
+
 async fn get_settings(State(st): State<AppState>) -> impl IntoResponse {
     let live = st.settings().await;
     Json(settings_dto(&live))
@@ -580,6 +624,8 @@ async fn put_settings(
     // ignored — but the stored fallback must survive, or a client that round
     // trips the settings object wipes it.
     let current = st.settings().await;
+    incoming.search = current.search.clone();
+    incoming.settings_version = current.settings_version;
     incoming.greenhouse_boards = current.greenhouse_boards.clone();
     incoming.workday_sites = current.workday_sites.clone();
     // The resume is uploaded through its own endpoint (it arrives as a PDF and

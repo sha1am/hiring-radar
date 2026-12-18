@@ -128,8 +128,20 @@ export function RadarRow({ card, found }: { card: CardT; found: boolean }) {
         {(card.summary || card.excerpt || card.reason) && (
           <details className="mt-1 text-xs leading-5 text-slate-400">
             <summary className="w-fit cursor-pointer text-sky-300 hover:underline">Job details</summary>
+            {card.dimensions.length > 0 && (
+              <div className="my-2 space-y-2 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800">
+                <p className="font-medium text-slate-200">Résumé match · {Math.round(card.score)}/100</p>
+                {card.reason && <p>{card.reason}</p>}
+                {card.why && <p><span className="text-emerald-300">Matched</span> · {card.why}</p>}
+                {card.missing.length > 0 && (
+                  <p><span className="text-amber-300">Gaps</span> · {card.missing.join(', ')}</p>
+                )}
+                <Breakdown dimensions={card.dimensions} />
+                <p className="text-[11px]">The overall score adjusts for role and technology fit.</p>
+              </div>
+            )}
+            {card.dimensions.length === 0 && card.reason && <p>{card.reason}</p>}
             <p>{card.summary || card.excerpt}</p>
-            {card.reason && <p className="mt-1">{card.reason}</p>}
             <Requirements card={card} />
           </details>
         )}

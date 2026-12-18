@@ -217,7 +217,7 @@ impl Workday {
     }
 }
 
-fn detail_priority(p: &Posting, settings: &Settings) -> (bool, bool, bool) {
+fn detail_priority(p: &Posting, settings: &Settings) -> (bool, bool, bool, bool, bool) {
     let title = p.title.as_deref().unwrap_or_default().to_lowercase();
     let target = settings
         .titles
@@ -237,5 +237,20 @@ fn detail_priority(p: &Posting, settings: &Settings) -> (bool, bool, bool) {
                     .is_some_and(|(a, b)| crate::geo::satisfies(a, b))
                     || crate::text::contains_word(&location, &wanted.to_lowercase())
             }));
-    (target, nearby, crate::enrich::engineering_title(&title))
+    let country = settings
+        .search
+        .in_country(p.locations_text.as_deref().unwrap_or_default());
+    let languages = crate::tags::extract(&title);
+    let language = settings
+        .search
+        .languages
+        .iter()
+        .any(|l| languages.contains(l));
+    (
+        country,
+        language,
+        target,
+        nearby,
+        crate::enrich::engineering_title(&title),
+    )
 }

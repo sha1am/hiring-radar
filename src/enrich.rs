@@ -742,7 +742,7 @@ pub fn heuristic(post: &RawPost) -> Facts {
         years_max,
         work_mode,
         employment,
-        stack: crate::tags::extract(&post.haystack()),
+        stack: crate::tags::extract(&format!("{}\n{}", post.title, post.body)),
         // Required-versus-preferred, what the job involves and what business it
         // is in are all prose questions. The heuristics leave them empty rather
         // than guessing; a model fills them in later if one is configured.

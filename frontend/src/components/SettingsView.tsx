@@ -361,6 +361,10 @@ export function SettingsPanel() {
       <ResumeBlock s={s} reload={load} />
 
       <Section title="What you're looking for">
+        <p className="text-xs leading-5 text-slate-400">
+          Choose active countries and programming languages in <a href="#/search" className="text-sky-300 hover:underline">Search</a>.
+          The location and stack rules below apply when the corresponding selection is empty.
+        </p>
         <ListField
           label="Target titles"
           hint="One per line. Matched against the job title; a full match is the strongest single signal."

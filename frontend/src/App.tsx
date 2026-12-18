@@ -4,6 +4,7 @@ import { useEvents, useFilters, useView, type View } from './hooks'
 import type { Bootstrap, Card as CardT, OutboxPage, RadarPage, Status } from './types'
 import { Card, RadarRow } from './components/Card'
 import { FilterBar } from './components/Filters'
+import { SearchPanel, searchLabel } from './components/SearchPanel'
 import { SettingsPanel } from './components/SettingsView'
 import { StatusPanel } from './components/StatusPanel'
 import { Empty, Heading, Skeleton } from './ui'
@@ -36,6 +37,7 @@ function Nav({
 }) {
   const TABS: [View, string][] = [
     ['radar', 'Radar'],
+    ['search', 'Search'],
     ['queue', 'Queue'],
     ['outbox', 'Outbox'],
     ['status', 'Status'],
@@ -57,7 +59,7 @@ function Nav({
           </form>
         </div>
 
-        <nav className="flex items-center gap-0.5 overflow-x-auto">
+        <nav className="flex flex-wrap items-center gap-0.5">
           {TABS.map(([v, label]) => {
             const n = counts[v]
             const active = view === v
@@ -66,7 +68,7 @@ function Nav({
                 key={v}
                 onClick={() => go(v)}
                 aria-current={active ? 'page' : undefined}
-                className={`relative flex items-center gap-1 whitespace-nowrap px-2 py-2.5 sm:gap-1.5 sm:px-3 text-xs transition-colors ${
+                className={`relative flex items-center gap-1 whitespace-nowrap px-1.5 py-2.5 sm:gap-1.5 sm:px-3 text-[11px] sm:text-xs transition-colors ${
                   active ? 'text-slate-100' : 'text-slate-500 hover:text-slate-300'
                 }`}
               >
@@ -144,12 +146,16 @@ function QueueView({ queue, reload }: { queue: CardT[]; reload: () => void }) {
 }
 
 function RadarView({
+  search,
+  editSearch,
   radar,
   status,
   filters,
   setFilters,
   onChanged,
 }: {
+  search: Bootstrap['search']
+  editSearch: () => void
   radar: RadarPage
   status: Status
   filters: ReturnType<typeof useFilters>[0]
@@ -175,6 +181,10 @@ function RadarView({
           </a>
         )}
       </div>
+      <button onClick={editSearch} className="flex max-w-full items-center gap-2 text-left text-xs text-slate-300 hover:text-sky-200">
+        <span className="truncate">{searchLabel(search)}</span>
+        <span className="shrink-0 text-sky-300">Edit search →</span>
+      </button>
       {boards.filter((s) => s.rate_limited).map((s) => (
         <a key={s.name} href="#/status" className="block text-xs text-amber-300/90 hover:underline">
           {label(s.name)} rate limited · {s.next_run ? `Retry at ${clock(s.next_run)}` : 'Waiting to retry'}
@@ -429,7 +439,9 @@ export default function App() {
   }
 
   const body =
-    view === 'settings' ? (
+    view === 'search' ? (
+      <SearchPanel onSaved={async () => { await reload() }} go={go} />
+    ) : view === 'settings' ? (
       <SettingsPanel />
     ) : view === 'status' ? (
       <StatusPanel status={data.status} />
@@ -439,6 +451,8 @@ export default function App() {
       <QueueView queue={data.queue} reload={reload} />
     ) : (
       <RadarView
+        search={data.search}
+        editSearch={() => go('search')}
         radar={data.radar}
         status={data.status}
         filters={filters}
@@ -454,7 +468,7 @@ export default function App() {
           Can’t reach the radar ({error}) — showing the last data received.
         </p>
       )}
-      {view !== 'status' && view !== 'settings' && !(view === 'radar' && data.status.level === 'info') && (
+      {view !== 'status' && view !== 'search' && view !== 'settings' && !(view === 'radar' && data.status.level === 'info') && (
         <Banner status={data.status} go={go} />
       )}
       {body}

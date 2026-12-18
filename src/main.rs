@@ -15,6 +15,7 @@ mod pipeline;
 mod release;
 mod resume;
 mod score;
+mod search;
 mod settings;
 mod sources;
 mod state;

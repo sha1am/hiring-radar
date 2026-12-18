@@ -57,9 +57,21 @@ const PLACES: &[(&str, &str, &str, bool)] = &[
     ("vadodara", "Vadodara", "IN", false),
     ("surat", "Surat", "IN", false),
     ("lucknow", "Lucknow", "IN", false),
+    ("karnataka", "Karnataka", "IN", false),
+    ("telangana", "Telangana", "IN", false),
+    ("tamil nadu", "Tamil Nadu", "IN", false),
+    ("maharashtra", "Maharashtra", "IN", false),
+    ("uttar pradesh", "Uttar Pradesh", "IN", false),
+    ("haryana", "Haryana", "IN", false),
+    ("kerala", "Kerala", "IN", false),
+    ("gujarat", "Gujarat", "IN", false),
+    ("visakhapatnam", "Visakhapatnam", "IN", false),
+    ("gandhinagar", "Gandhinagar", "IN", false),
+    ("mohali", "Mohali", "IN", false),
     ("bharat", "India", "IN", true),
     ("india", "India", "IN", true),
     // --- global hubs, so a filtered-out post still says where it is ---
+    ("indianapolis", "Indianapolis", "US", false),
     ("san francisco", "San Francisco", "US", false),
     ("bay area", "Bay Area", "US", false),
     ("new york", "New York", "US", false),
@@ -68,11 +80,13 @@ const PLACES: &[(&str, &str, &str, bool)] = &[
     ("boston", "Boston", "US", false),
     ("chicago", "Chicago", "US", false),
     ("los angeles", "Los Angeles", "US", false),
+    ("usa", "United States", "US", true),
     ("united states", "United States", "US", true),
     ("toronto", "Toronto", "CA", false),
     ("vancouver", "Vancouver", "CA", false),
     ("canada", "Canada", "CA", true),
     ("london", "London", "GB", false),
+    ("uk", "United Kingdom", "GB", true),
     ("united kingdom", "United Kingdom", "GB", true),
     ("dublin", "Dublin", "IE", false),
     ("ireland", "Ireland", "IE", true),
@@ -137,7 +151,57 @@ const PLACES: &[(&str, &str, &str, bool)] = &[
     ("seoul", "Seoul", "KR", false),
     ("sao paulo", "Sao Paulo", "BR", false),
     ("mexico city", "Mexico City", "MX", false),
+    ("france", "France", "FR", true),
+    ("poland", "Poland", "PL", true),
+    ("spain", "Spain", "ES", true),
+    ("portugal", "Portugal", "PT", true),
+    ("sweden", "Sweden", "SE", true),
+    ("switzerland", "Switzerland", "CH", true),
+    ("israel", "Israel", "IL", true),
+    ("japan", "Japan", "JP", true),
+    ("south korea", "South Korea", "KR", true),
+    ("china", "China", "CN", true),
+    ("brazil", "Brazil", "BR", true),
+    ("mexico", "Mexico", "MX", true),
 ];
+
+pub fn countries() -> Vec<(&'static str, &'static str)> {
+    let mut options: Vec<_> = PLACES.iter().filter(|p| p.3).map(|p| (p.2, p.1)).collect();
+    options.sort_by_key(|p| p.1);
+    options.dedup();
+    options
+}
+
+pub fn country_name(code: &str) -> Option<&'static str> {
+    PLACES.iter().find(|p| p.3 && p.2 == code).map(|p| p.1)
+}
+
+/// Read the stated job location only. A remote US posting with a team in
+/// India is still a US posting. A multi-location role can match either place.
+pub fn country_codes(location: &str) -> Vec<&'static str> {
+    let lower = location.to_lowercase();
+    let mut found: Vec<_> = PLACES
+        .iter()
+        .filter(|(needle, _, _, _)| contains_word(&lower, needle))
+        .map(|p| p.2)
+        .collect();
+    // Only accept uppercase ISO codes in dedicated location segments.
+    // The English preposition "in" must never qualify a job for India.
+    for part in location.split([',', '|', '/', ';', '(', ')', '-']) {
+        let code = part.trim();
+        if code.len() == 2 && code.bytes().all(|b| b.is_ascii_uppercase()) {
+            if let Some(p) = PLACES.iter().find(|p| p.2 == code) {
+                // IN, CA and DE can also be US state abbreviations.
+                if !matches!(code, "IN" | "CA" | "DE") || !found.contains(&"US") {
+                    found.push(p.2);
+                }
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
+}
 
 const REMOTE_HINTS: &[&str] = &[
     "fully remote",
@@ -337,6 +401,17 @@ mod tests {
         assert_eq!(region_of("UAE"), Some("gulf"));
         assert_eq!(region_of("United Arab Emirates"), Some("gulf"));
         assert_eq!(region_of("Dubai, UAE"), Some("gulf"));
+    }
+
+    #[test]
+    fn strict_country_filter_handles_remote_and_multiple_sites() {
+        assert_eq!(country_codes("Bangalore / Remote - India"), ["IN"]);
+        assert_eq!(country_codes("Remote (IN)"), ["IN"]);
+        assert_eq!(country_codes("Hyderabad / London"), ["GB", "IN"]);
+        assert_eq!(country_codes("Indianapolis, IN"), ["US"]);
+        assert_eq!(country_codes("San Francisco, CA"), ["US"]);
+        assert!(country_codes("Remote").is_empty());
+        assert!(country_codes("Work in any time zone").is_empty());
     }
 
     #[test]

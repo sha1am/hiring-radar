@@ -163,7 +163,21 @@ export interface OutboxPage {
   min_score: number
 }
 
+export interface Search {
+  countries: string[]
+  languages: string[]
+}
+
+export interface SearchOptions {
+  search: Search
+  countries: [string, string][]
+  languages: string[]
+  has_resume: boolean
+  profile: Settings['profile']
+}
+
 export interface Bootstrap {
+  search: Search
   status: Status
   queue: Card[]
   radar: RadarPage
@@ -241,6 +255,7 @@ export interface Settings {
     level: string | null
     roles: string[]
     stack: string[]
+    work_stack: string[]
   }
 }
 

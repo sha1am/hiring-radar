@@ -167,6 +167,18 @@ pub enum LocationVerdict {
 /// perfect resume match still cleared the floor comfortably, which made "only
 /// send me jobs in India" a suggestion rather than a filter.
 pub fn location_verdict(post: &RawPost, p: &Settings) -> LocationVerdict {
+    // Active country selections are enforced by the shared database view.
+    // Keep other locations in the retained pool for reversible changes.
+    if !p.search.countries.is_empty() {
+        return if p
+            .search
+            .in_country(post.location.as_deref().unwrap_or_default())
+        {
+            LocationVerdict::Match
+        } else {
+            LocationVerdict::NoMatch
+        };
+    }
     if p.location_policy == "off" || p.locations.is_empty() {
         return LocationVerdict::NoMatch;
     }
@@ -579,7 +591,7 @@ pub enum StackVerdict {
 /// Overlap is enough: "Go, with some legacy Ruby" is a Go job, and a stack
 /// filter that demanded purity would throw away most of the interesting ones.
 pub fn stack_verdict(post: &RawPost, p: &Settings) -> StackVerdict {
-    if p.stack_policy == "off" || p.stack.is_empty() {
+    if !p.search.languages.is_empty() || p.stack_policy == "off" || p.stack.is_empty() {
         return StackVerdict::Unknown;
     }
 

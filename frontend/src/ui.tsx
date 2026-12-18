@@ -82,7 +82,7 @@ export function Breakdown({ dimensions }: { dimensions: Dimension[] }) {
   return (
     <dl className="space-y-1.5">
       {dimensions.map((d) => (
-        <div key={d.name} className="grid grid-cols-[4.5rem_3rem_1fr] items-center gap-2">
+        <div key={d.name} className="grid grid-cols-[4.5rem_1fr] items-center gap-x-2 sm:grid-cols-[4.5rem_3rem_1fr]">
           <dt className="text-[10px] uppercase tracking-[0.08em] text-slate-600">{d.name}</dt>
           <dd aria-hidden className="h-1 overflow-hidden rounded-full bg-slate-800">
             {/* Weight is width, fit is fill: a dimension worth 35 points reads
@@ -94,9 +94,9 @@ export function Breakdown({ dimensions }: { dimensions: Dimension[] }) {
               style={{ width: `${Math.round(d.fit * 100)}%` }}
             />
           </dd>
-          <dd className="truncate text-[11px] text-slate-500" title={d.note}>
+          <dd className="col-span-2 text-[11px] text-slate-400 sm:col-span-1" title={d.note}>
             {d.note}
-            <span className="ml-1.5 font-mono text-slate-700">
+            <span className="ml-1.5 font-mono text-slate-400">
               {(d.fit * d.weight).toFixed(0)}/{d.weight.toFixed(0)}
             </span>
           </dd>

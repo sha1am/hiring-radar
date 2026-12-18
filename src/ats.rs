@@ -63,6 +63,9 @@ pub struct Profile {
     pub roles: Vec<String>,
     /// Everything you have worked with, in the tag vocabulary.
     pub stack: Vec<String>,
+    /// Skills supported by a role or project outside the skills inventory.
+    #[serde(default)]
+    pub work_stack: Vec<String>,
 }
 
 impl Profile {
@@ -95,6 +98,7 @@ impl Profile {
             // exactly where a resume names its technologies, and it is the one
             // section that means what it says.
             stack: crate::tags::extract(&hay),
+            work_stack: crate::tags::extract(&work),
         }
     }
 
@@ -500,7 +504,7 @@ pub fn assess(
     let mut met: Vec<String> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
 
-    let stack = stack_fit(profile, facts, &mut met, &mut missing);
+    let stack = stack_fit(profile, facts, post, &mut met, &mut missing);
     let years = years_fit(profile, facts, &mut met, &mut missing);
     let role = role_fit(profile, facts, &mut met, &mut missing);
     let level = level_fit(profile, facts, &mut met, &mut missing);
@@ -536,7 +540,7 @@ pub fn assess(
     let score =
         ((sum / total.max(1.0)) * 100.0 * relevance_factor(&dimensions, blind)).clamp(0.0, 100.0);
 
-    let verdict = verdict_for(score, &dimensions, blind);
+    let verdict = verdict_for(score, &dimensions, blind, facts.years_min.is_some());
     let reason = reason_for(verdict, &dimensions, &missing, blind);
 
     Assessment {
@@ -582,125 +586,182 @@ fn relevance_factor(dims: &[Dimension], blind: bool) -> f64 {
     0.35 + 0.65 * relevance
 }
 
-/// Do you write what they need written?
-///
-/// The heaviest dimension, because it is the one a hiring manager screens on
-/// first and the one you cannot talk your way past in a week. Languages count
-/// double: swapping Postgres for MySQL is a Monday, swapping Go for Scala is a
-/// quarter.
+/// Use explicit model requirements when present. Otherwise distinguish
+/// optional and required clauses locally, keeping unqualified mentions neutral.
+#[derive(Default)]
+struct Requirements {
+    required: Vec<String>,
+    preferred: Vec<String>,
+    alternatives: Vec<Vec<String>>,
+}
+
+impl Requirements {
+    fn read(post: &RawPost, f: &Facts) -> Self {
+        let mut req = Self {
+            required: crate::tags::extract_list(&f.must_have),
+            preferred: crate::tags::extract_list(&f.nice_to_have),
+            ..Default::default()
+        };
+        let structured = !req.required.is_empty() || !req.preferred.is_empty();
+        for line in post.body.split(['.', ';', '\n', '•']) {
+            let lower = line.trim().to_lowercase();
+            if lower.is_empty() {
+                continue;
+            }
+            let optional = [
+                "nice to have",
+                "nice-to-have",
+                "preferred",
+                "a plus",
+                "a bonus",
+                "optional",
+                "good to have",
+            ]
+            .iter()
+            .any(|s| lower.contains(s));
+            let required = [
+                "required",
+                "requirements",
+                "must have",
+                "must-have",
+                "proficiency in",
+                "minimum qualifications",
+            ]
+            .iter()
+            .any(|s| lower.contains(s));
+            let choice = lower.contains(" or ") || lower.contains("one of");
+            if !choice && (structured || (!optional && !required)) {
+                continue;
+            }
+            let tags = crate::tags::extract(&lower);
+            if choice {
+                // "Go and Rust, remote or hybrid" is not a choice of
+                // languages. Require language names on both sides of "or".
+                let languages = crate::tags::languages(&tags);
+                let either = lower.split_once(" or ").is_some_and(|(left, right)| {
+                    let has_language = |text: &str| {
+                        crate::text::contains_word(text, "go")
+                            || crate::tags::extract(text)
+                                .iter()
+                                .any(|tag| crate::tags::is_language(tag))
+                    };
+                    has_language(left) && has_language(right)
+                });
+                if languages.len() > 1 && (either || lower.contains("one of")) {
+                    req.alternatives.push(languages);
+                }
+            }
+            if !structured {
+                if optional {
+                    req.preferred.extend(tags);
+                } else if required {
+                    req.required.extend(tags);
+                }
+            }
+        }
+        req
+    }
+}
+
+/// A language named in the job title is stronger evidence than an incidental
+/// mention. A skill backed by work or a project gets full credit. With only a
+/// skills inventory available we avoid inferring differences in proficiency.
 fn stack_fit(
     p: &Profile,
     f: &Facts,
+    post: &RawPost,
     met: &mut Vec<String>,
     missing: &mut Vec<String>,
 ) -> Dimension {
-    // What the posting insists on, and what it would merely like. Only a model
-    // reading prose can tell these apart, so this branch is dead until one has
-    // read the posting — and it is the single biggest thing a model adds. "5+
-    // years of Go" and "exposure to Kubernetes a plus" were worth the same
-    // before: a flat list of technologies cannot express the difference, and
-    // the difference is most of what a stack requirement means.
-    let required = crate::tags::extract_list(&f.must_have);
-    let preferred = crate::tags::extract_list(&f.nice_to_have);
-
-    if !required.is_empty() {
-        let mut have_w = 0.0;
-        let mut want_w = 0.0;
-        let mut have_req = 0usize;
-
-        for tech in &required {
-            let w = if crate::tags::is_language(tech) {
-                2.0
-            } else {
-                1.0
-            };
-            want_w += w;
-            if p.has(tech) {
-                have_w += w;
-                have_req += 1;
-                met.push(tech.clone());
-            } else {
-                missing.push(tech.clone());
-            }
+    let req = Requirements::read(post, f);
+    let title = crate::tags::extract(&post.title);
+    let mut wanted = if !f.must_have.is_empty() && !req.required.is_empty() {
+        req.required.clone()
+    } else {
+        f.stack.clone()
+    };
+    wanted.extend(req.required.iter().cloned());
+    wanted.extend(req.preferred.iter().cloned());
+    wanted.extend(title.iter().cloned());
+    wanted.sort();
+    wanted.dedup();
+    let mut possible = 0.0;
+    let mut earned = 0.0;
+    let mut required = 0;
+    let mut matched_required = 0;
+    let mut demonstrated = 0;
+    let mut counted = Vec::new();
+    for tech in &wanted {
+        if counted.contains(tech) {
+            continue;
         }
-        // A preferred technology is worth about a third of a required one, and
-        // never appears in `missing`: a list of things to go and learn should
-        // not be padded with things the posting called a bonus.
-        let mut have_pref = 0usize;
-        for tech in &preferred {
-            if required.iter().any(|r| r.eq_ignore_ascii_case(tech)) {
-                continue;
-            }
-            let w = if crate::tags::is_language(tech) {
-                0.7
-            } else {
-                0.35
-            };
-            want_w += w;
-            if p.has(tech) {
-                have_w += w;
-                have_pref += 1;
-                met.push(tech.clone());
-            }
-        }
-
-        let fit = if want_w > 0.0 { have_w / want_w } else { 0.5 };
-        let note = if have_req == required.len() {
-            format!("has all {} it requires", required.len())
-        } else {
-            format!("{have_req} of {} required", required.len())
-        };
-        let note = if preferred.is_empty() {
-            note
-        } else {
-            format!("{note}, {have_pref} of {} preferred", preferred.len())
-        };
-        return Dimension {
-            name: "stack".into(),
-            fit,
-            weight: W_STACK,
-            note,
-        };
-    }
-
-    let wanted = &f.stack;
-    if wanted.is_empty() {
-        // A posting that names no technology is not evidence against you. Half
-        // marks: neither rewarded nor punished for how it was written.
-        return Dimension {
-            name: "stack".into(),
-            fit: 0.5,
-            weight: W_STACK,
-            note: "posting names no technologies".into(),
-        };
-    }
-
-    let mut have_w = 0.0;
-    let mut want_w = 0.0;
-    for tech in wanted {
-        let w = if crate::tags::is_language(tech) {
+        let choices: Vec<_> = req
+            .alternatives
+            .iter()
+            .find(|group| group.contains(tech))
+            .map(|group| {
+                group
+                    .iter()
+                    .filter(|v| wanted.contains(v))
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_else(|| vec![tech.clone()]);
+        counted.extend(choices.clone());
+        let in_title = choices.iter().any(|t| title.contains(t));
+        let is_required = in_title || choices.iter().any(|t| req.required.contains(t));
+        let optional = !is_required && choices.iter().all(|t| req.preferred.contains(t));
+        let base = if crate::tags::is_language(tech) {
             2.0
         } else {
             1.0
         };
-        want_w += w;
-        if p.has(tech) {
-            have_w += w;
-            met.push(tech.clone());
-        } else {
-            missing.push(tech.clone());
+        let weight = base
+            * if in_title {
+                2.0
+            } else if is_required {
+                1.5
+            } else if optional {
+                0.3
+            } else {
+                1.0
+            };
+        possible += weight;
+        required += usize::from(is_required);
+        let supported = choices.iter().find(|t| p.work_stack.contains(t));
+        if let Some(skill) = supported.or_else(|| choices.iter().find(|t| p.has(t))) {
+            matched_required += usize::from(is_required);
+            demonstrated += usize::from(supported.is_some());
+            earned += weight
+                * if supported.is_some() || p.work_stack.is_empty() {
+                    1.0
+                } else {
+                    0.85
+                };
+            met.push(skill.clone());
+        } else if !optional {
+            missing.push(choices.join(" or "));
         }
     }
-
-    let fit = if want_w > 0.0 { have_w / want_w } else { 0.5 };
-    let note = if missing.is_empty() {
-        format!("has all {} named", wanted.len())
+    let mut note = if possible == 0.0 {
+        "posting names no technologies".to_string()
+    } else if required > 0 && matched_required == required {
+        format!("all {required} core skills matched")
+    } else if required > 0 {
+        format!("{matched_required} of {required} core skills matched")
     } else {
-        format!("{} of {} named", met.len(), wanted.len())
+        format!("{} technologies matched", met.len())
     };
+    if demonstrated > 0 {
+        note.push_str(&format!(" · {demonstrated} in work or projects"));
+    }
     Dimension {
         name: "stack".into(),
-        fit,
+        fit: if possible > 0.0 {
+            earned / possible
+        } else {
+            0.5
+        },
         weight: W_STACK,
         note,
     }
@@ -940,7 +1001,7 @@ fn location_fit(post: &RawPost, s: &Settings) -> Dimension {
 /// years than you have, and telling you to apply to that is telling you to
 /// waste an afternoon. So a hard shortfall on years or stack caps the verdict
 /// regardless of the sum.
-fn verdict_for(score: f64, dims: &[Dimension], blind: bool) -> Verdict {
+fn verdict_for(score: f64, dims: &[Dimension], blind: bool, stated_minimum: bool) -> Verdict {
     let fit_of = |name: &str| {
         dims.iter()
             .find(|d| d.name == name)
@@ -981,7 +1042,8 @@ fn verdict_for(score: f64, dims: &[Dimension], blind: bool) -> Verdict {
     // version of this returned "Meets what it asks for. Missing 2 more years."
     // — a sentence that contradicts itself, and the contradiction was the
     // model telling on itself.
-    if plain == Verdict::Apply && fit_of("years") < 0.8 {
+    // A missing minimum is uncertainty, not a shortfall.
+    if plain == Verdict::Apply && stated_minimum && fit_of("years") < 0.8 {
         return Verdict::Stretch;
     }
     plain
@@ -1003,7 +1065,7 @@ fn reason_for(v: Verdict, dims: &[Dimension], missing: &[String], blind: bool) -
     let weakest = dims
         .iter()
         .filter(|d| d.fit < 0.9)
-        .min_by(|a, b| (a.fit * a.weight).partial_cmp(&(b.fit * b.weight)).unwrap());
+        .max_by(|a, b| ((1.0 - a.fit) * a.weight).total_cmp(&((1.0 - b.fit) * b.weight)));
 
     let gap = if missing.is_empty() {
         String::new()
@@ -1024,7 +1086,10 @@ fn reason_for(v: Verdict, dims: &[Dimension], missing: &[String], blind: bool) -
     let head = match v {
         // Only claim this when it is true. An "Apply" carrying a list of gaps
         // needs different words, or the sentence argues with itself.
-        Verdict::Apply if missing.is_empty() => "Meets everything it asks for.",
+        Verdict::Apply if missing.is_empty() && weakest.is_none() => {
+            "Meets everything assessed in this listing."
+        }
+        Verdict::Apply if missing.is_empty() => "Strong match on the available evidence.",
         Verdict::Apply => "Worth applying to.",
         Verdict::Stretch => "Close — worth a considered application.",
         Verdict::Reach => "A reach.",
@@ -1032,7 +1097,9 @@ fn reason_for(v: Verdict, dims: &[Dimension], missing: &[String], blind: bool) -
     };
 
     match weakest {
-        Some(d) if v != Verdict::Apply => format!("{head} Weakest on {}: {}.{gap}", d.name, d.note),
+        Some(d) if v != Verdict::Apply => {
+            format!("{head} The main limit is {} ({}).{gap}", d.name, d.note)
+        }
         _ => format!("{head}{gap}"),
     }
 }
@@ -1068,6 +1135,7 @@ mod tests {
     fn candidate() -> Profile {
         Profile {
             years: Some(3),
+            work_stack: vec![],
             level: Some("mid".into()),
             roles: vec!["backend".into()],
             stack: vec![
@@ -1447,6 +1515,47 @@ mod tests {
     fn an_unusable_profile_is_recognised_rather_than_scored() {
         assert!(!Profile::default().is_usable());
         assert!(candidate().is_usable());
+    }
+
+    #[test]
+    fn resume_evidence_and_explicit_priorities_change_the_ranking() {
+        let resume = Profile::from_resume(
+            "Experience\nBackend engineer using Golang and Kafka\nSkills\nGo, Rust, Kafka",
+            Some(3),
+        );
+        assert!(resume.stack.contains(&"Rust".into()));
+        assert!(!resume.work_stack.contains(&"Rust".into()));
+        let evaluate = |title: &str, body: &str| {
+            let p = post(title, body, "Bengaluru");
+            assess(
+                &resume,
+                &crate::enrich::heuristic(&p),
+                &p,
+                &settings(),
+                None,
+            )
+        };
+        let go = evaluate(
+            "Backend Engineer",
+            "Required: Go or C++. Kafka. Kubernetes is a plus.",
+        );
+        let both = evaluate(
+            "Backend Engineer",
+            "Required: Go and C++. Kafka. Kubernetes is a plus.",
+        );
+        assert!(go.score > both.score, "{go:?} vs {both:?}");
+        assert!(!go.missing.iter().any(|t| t == "C++" || t == "Kubernetes"));
+        assert!(both.missing.contains(&"C++".into()));
+        assert!(both.met.contains(&"Go".into()));
+        assert!(
+            evaluate("Backend Engineer", "Go and C++ required, remote or hybrid.")
+                .missing
+                .contains(&"C++".into())
+        );
+        let project = evaluate("Golang Backend Engineer", "Kafka");
+        let inventory = evaluate("Rust Backend Engineer", "Kafka");
+        let gap = evaluate("C++17 Backend Engineer", "Kafka");
+        assert!(project.score > inventory.score && inventory.score > gap.score);
     }
 
     #[test]
