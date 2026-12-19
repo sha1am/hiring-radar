@@ -492,44 +492,33 @@ export function SettingsPanel() {
       </Section>
 
       <Section title="Sources">
-        <Field
-          label="Mode"
-          hint="Anything but 'custom' drives the individual toggles, so the mode is always the truth."
-        >
-          <select value={s.mode} onChange={(e) => set('mode', e.target.value)} className={input}>
-            <option value="all">all — boards and feed posts</option>
-            <option value="boards">boards only — Greenhouse and Workday</option>
-            <option value="posts">posts only — the LinkedIn feed</option>
-            <option value="custom">custom — the toggles below</option>
+        <Field label="Mode" hint="Changing one source switches to Custom and preserves your other selections.">
+          <select value={s.mode} onChange={(e) => {
+            const mode = e.target.value
+            if (mode === 'custom') return set('mode', mode)
+            const boards = mode !== 'posts'
+            setS({ ...s, mode, greenhouse_enabled: boards, lever_enabled: boards, ashby_enabled: boards,
+              workday_enabled: boards, linkedin_guest_enabled: mode === 'all', voyager_enabled: mode !== 'boards' })
+          }} className={input}>
+            <option value="all">All boards and LinkedIn</option>
+            <option value="boards">Employer boards only</option>
+            <option value="posts">LinkedIn feed only</option>
+            <option value="custom">Custom</option>
           </select>
         </Field>
 
         <div className="space-y-3">
-          <Check
-            label="Greenhouse boards"
-            checked={s.greenhouse_enabled}
-            onChange={(v) => set('greenhouse_enabled', v)}
-          />
-          <Check
-            label="Lever boards"
-            checked={s.lever_enabled}
-            onChange={(v) => set('lever_enabled', v)}
-          />
-          <Check
-            label="Workday careers sites"
-            checked={s.workday_enabled}
-            onChange={(v) => set('workday_enabled', v)}
-          />
-          <Check
-            label="LinkedIn guest jobs"
-            checked={s.linkedin_guest_enabled}
-            onChange={(v) => set('linkedin_guest_enabled', v)}
-          />
-          <Check
-            label="LinkedIn feed posts — authenticated, fragile, ban risk"
-            checked={s.voyager_enabled}
-            onChange={(v) => set('voyager_enabled', v)}
-          />
+          {([
+            ['greenhouse_enabled', 'Greenhouse boards'],
+            ['lever_enabled', 'Lever boards'],
+            ['ashby_enabled', 'Ashby boards'],
+            ['workday_enabled', 'Workday careers sites'],
+            ['linkedin_guest_enabled', 'LinkedIn guest jobs'],
+            ['voyager_enabled', 'LinkedIn feed posts — authenticated, account restrictions possible'],
+          ] as const).map(([key, label]) => (
+            <Check key={key} label={label} checked={s[key]}
+              onChange={(checked) => setS({ ...s, mode: 'custom', [key]: checked })} />
+          ))}
         </div>
 
         {s.company_lists.map((l) => (

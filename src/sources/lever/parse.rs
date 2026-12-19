@@ -2,7 +2,7 @@
 
 use super::client::Posting;
 use crate::model::{ApplyChannel, RawPost};
-use crate::sources::common::{pretty_slug, strip_html};
+use crate::sources::common::{board::https_link, pretty_slug, strip_html};
 
 pub const SOURCE: &str = "lever";
 
@@ -55,7 +55,11 @@ pub fn to_post(slug: &str, company: &str, p: Posting) -> RawPost {
         posted_at,
         // The apply URL when given, so the card's button lands on the form
         // rather than on the description you have already read.
-        apply: ApplyChannel::ExternalUrl(p.apply_url.clone().unwrap_or_else(|| url.clone())),
+        apply: ApplyChannel::ExternalUrl(
+            p.apply_url
+                .filter(|s| https_link(s))
+                .unwrap_or_else(|| url.clone()),
+        ),
         url,
         synthetic_title: false,
     }

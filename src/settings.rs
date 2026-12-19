@@ -151,6 +151,10 @@ pub struct Settings {
     #[serde(default)]
     pub lever_boards: Vec<String>,
     #[serde(default)]
+    pub ashby_enabled: bool,
+    #[serde(default)]
+    pub ashby_boards: Vec<String>,
+    #[serde(default)]
     pub workday_enabled: bool,
     /// Fallback for `companies/workday.txt`, same rule as the boards above.
     #[serde(default)]
@@ -262,7 +266,7 @@ fn def_stack_policy() -> String {
 }
 
 /// The newest set of one-time corrections. See `Settings::migrate`.
-pub const CURRENT_VERSION: i64 = 3;
+pub const CURRENT_VERSION: i64 = 4;
 
 /// Whether every entry names a place inside one country.
 ///
@@ -348,6 +352,8 @@ impl Settings {
             greenhouse_boards: c.greenhouse.boards.clone(),
             lever_enabled: true,
             lever_boards: Vec::new(),
+            ashby_enabled: true,
+            ashby_boards: Vec::new(),
             workday_enabled: true,
             workday_sites: Vec::new(),
             workday_lookback_days: def_workday_lookback_days(),
@@ -383,18 +389,24 @@ impl Settings {
         match self.mode.as_str() {
             "boards" => {
                 self.greenhouse_enabled = true;
+                self.lever_enabled = true;
+                self.ashby_enabled = true;
                 self.workday_enabled = true;
                 self.linkedin_guest_enabled = false;
                 self.voyager_enabled = false;
             }
             "posts" => {
                 self.greenhouse_enabled = false;
+                self.lever_enabled = false;
+                self.ashby_enabled = false;
                 self.workday_enabled = false;
                 self.linkedin_guest_enabled = false;
                 self.voyager_enabled = true;
             }
             "all" => {
                 self.greenhouse_enabled = true;
+                self.lever_enabled = true;
+                self.ashby_enabled = true;
                 self.workday_enabled = true;
                 self.linkedin_guest_enabled = true;
                 self.voyager_enabled = true;
@@ -552,6 +564,10 @@ impl Settings {
         if self.settings_version < 2 {
             self.search = crate::search::Search::india();
         }
+        if self.settings_version < 4 {
+            // Respect installations explicitly limited to posts or custom sources.
+            self.ashby_enabled = matches!(self.mode.as_str(), "boards" | "all");
+        }
         if self.settings_version != CURRENT_VERSION {
             self.settings_version = CURRENT_VERSION;
             changed = true;
@@ -580,6 +596,27 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn new_board_respects_mode_and_survives_custom_edits() {
+        for mode in ["all", "boards", "posts", "custom"] {
+            let mut s: Settings = serde_json::from_value(serde_json::json!({
+                "mode": mode, "settings_version":3, "lever_enabled":true,
+                "search":{"countries":["IN"],"languages":["Rust"]}
+            }))
+            .unwrap();
+            assert!(s.migrate());
+            s.sanitize();
+            assert_eq!(s.ashby_enabled, matches!(mode, "all" | "boards"));
+            assert_eq!(s.lever_enabled, mode != "posts");
+            assert_eq!(s.search.languages, ["Rust"]);
+            s.mode = "custom".into();
+            s.ashby_enabled = false;
+            s.sanitize();
+            assert!(!s.migrate());
+            assert!(!s.ashby_enabled);
+        }
+    }
 
     #[test]
     fn a_stored_row_from_before_a_field_existed_still_loads() {

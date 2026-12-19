@@ -6,8 +6,9 @@ see recent matches. Use **Apply** to open the employer's form or listing.
 You decide whether to submit an application.
 
 **Posted → 1h** shows only jobs with a source timestamp in the last hour. For Greenhouse
-this is the first publication time, for Lever it is the creation time, and for
-LinkedIn posts it is the post time. A later edit does not reset the clock.
+this is the first publication time, for Lever it is the creation time, for
+Ashby it is the supplied publication timestamp and for LinkedIn posts it is
+the post time. A later edit to a known listing does not reset the clock.
 Wider windows include date-only listings and show “Seen” for unknown dates.
 Those jobs do not trigger first-hour alerts.
 
@@ -192,7 +193,7 @@ enforcement, completed board ingestion and checkpoint health without credentials
 A cold start runs a scan. [Render Free](https://render.com/docs/free) sleeps
 after 15 idle minutes, and [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 can run late or be disabled after 60 days of inactivity on a public repository.
-While awake, the hosted configuration polls Greenhouse and Lever about every
+While awake, the hosted configuration polls Greenhouse, Lever and Ashby about every
 three minutes plus crawl time and up to 30 seconds of jitter. Workday runs on
 a 30-minute interval. Completed employer boards appear while slower boards are
 still scanning. Workday retries a temporary page failure once and prioritizes
@@ -200,6 +201,15 @@ target roles and locations for its eight description requests per employer.
 Later scans use this same allowance for relevant listings with missing details,
 up to three failed requests per job. Recovered openings keep the original
 discovery time. A recovered description never triggers a second application alert.
+
+The [Ashby posting API](https://developers.ashbyhq.com/docs/public-job-posting-api)
+provides descriptions, application links and additional office locations.
+Add one employer name from `jobs.ashbyhq.com/<board>` per line to
+[`companies/ashby.txt`](companies/ashby.txt). Only listed openings with a valid
+publication timestamp qualify. Requests run sequentially, pause on rate limits
+and use conditional requests once a board's recent IDs have been recorded.
+If one listing fails to parse on Ashby, Greenhouse or Lever, the others can
+still reach Radar. **Status** reports skipped listings.
 
 LinkedIn guest search rotates through one query every ten minutes plus jitter.
 After HTTP 429 it waits 15, 30, then 60 minutes for consecutive limits, or
@@ -209,6 +219,8 @@ longer if the server requests it. The schedule is saved in SQLite. See
 Run `cargo build --locked` and `python3 scripts/check-crawl.py` for the offline
 crawler check. It exercises partial results, a real request timeout, retry
 limits across restarts and both time filters using local fixtures.
+Run `python3 scripts/check-fresh-alerts.py` to test empty first scans, malformed
+listings, multi-office jobs and notification delivery to a local test receiver.
 
 To run the offline alert integration test, use `cargo build --locked` followed
 by `python3 scripts/check-fresh-alerts.py`. It uses a temporary database and
@@ -463,17 +475,16 @@ fails the page is ugly but works.
 
 ## Modes
 
-Settings → Sources has three presets over the individual toggles:
+Choose a preset under **Settings → Sources**, or select individual sources.
 
 | Mode | What it watches | Needs |
 |------|-----------------|-------|
-| **Job boards only** | Greenhouse boards | nothing — no login, no ban risk |
-| **LinkedIn posts only** | hashtag searches of the feed for "we're hiring" posts | `li_at` cookie + a live queryId |
-| **Everything** | all three sources | as above |
+| **Employer boards only** | Ashby, Greenhouse, Lever and Workday | Public listings |
+| **LinkedIn feed only** | Hashtag searches of feed posts | `li_at` cookie and a live queryId |
+| **All boards and LinkedIn** | Employer boards, guest listings and configured feed posts | Feed posts require the credentials above |
 
-The mode owns the toggles: switching to a preset overrules whatever the
-individual checkboxes said, so the UI can never claim one thing while the crawl
-loops do another.
+Changing a checkbox selects **Custom** and preserves the other choices. Existing
+Custom and LinkedIn-only installations keep Ashby off until you select it.
 
 ### LinkedIn posts mode
 
@@ -601,9 +612,12 @@ src/
   notify.rs          ntfy push, self-alert email, outbound application send, digest
   web.rs             axum dashboard: SSE live updates, radar view, settings, editable drafts
   sources/
-    greenhouse.rs        public boards API — safe, real, no ban risk (start here)
-    linkedin_guest.rs    guest jobs endpoint — no login, lower risk, HTML parsed
-    linkedin_voyager.rs  authenticated content search — real hiring posts, FRAGILE
+    ashby/               public postings and alternate offices
+    greenhouse/          public boards and individual descriptions
+    lever/               public employer postings
+    workday/             paged listings and description recovery
+    linkedin/guest/      public job listings
+    linkedin/voyager/    authenticated content search
 ```
 
 Flow: `crawl → dedup(URN) → classify → score → tier(drop if <floor) →
@@ -614,7 +628,8 @@ bar → fire → ntfy + email + dashboard SSE`.
 On the **first** crawl of a source, everything it returns is ingested as
 `backfilled`: scored and visible on the radar, but excluded from the release
 pool, so history populates the board without firing a single notification. Only
-genuinely-new posts after that can fire.
+new posts after that can fire. A successful empty first scan is recorded too,
+so the first subsequent opening can generate an alert.
 
 ## Testing without hitting a live source
 

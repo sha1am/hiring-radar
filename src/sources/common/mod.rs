@@ -12,6 +12,7 @@
 //! reading a company list off disk. That lives here, so a fix lands once
 //! instead of three times.
 
+pub mod board;
 pub mod companies;
 pub mod html;
 pub mod http;

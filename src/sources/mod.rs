@@ -23,6 +23,7 @@
 //! copies of the database, the scorer and the release engine, to solve a problem
 //! nobody has.
 
+pub mod ashby;
 pub mod common;
 pub mod greenhouse;
 pub mod lever;
@@ -46,6 +47,8 @@ pub struct Note {
 
 #[derive(Debug, Default)]
 pub struct Fetched {
+    /// A board answered successfully, including an empty or unchanged one.
+    pub checked: bool,
     /// Total examined, including known IDs skipped before fetching descriptions.
     pub scanned: usize,
     pub posts: Vec<RawPost>,
@@ -61,6 +64,7 @@ pub struct Fetched {
 impl Fetched {
     /// A target that worked.
     pub fn ok(&mut self, s: impl Into<String>) {
+        self.checked = true;
         self.notes.push(Note {
             text: s.into(),
             ok: true,

@@ -57,10 +57,19 @@ impl JobSource for Lever {
                     board.fail(format!("{slug}: {why}"));
                 }
                 Ok(postings) => {
-                    board.ok(format!("{slug}: {} jobs", postings.len()));
+                    if postings.skipped > 0 {
+                        board.fail(format!(
+                            "{slug} · skipped {} unreadable postings",
+                            postings.skipped
+                        ));
+                    }
+                    if postings.skipped == 0 || !postings.jobs.is_empty() {
+                        board.ok(format!("{slug}: {} jobs", postings.jobs.len()));
+                    }
                     let company = parse::company_for(slug);
                     board.posts.extend(
                         postings
+                            .jobs
                             .into_iter()
                             .map(|p| parse::to_post(slug, &company, p)),
                     );

@@ -1,0 +1,13 @@
+# Public Ashby boards with India offices. Use the board name from jobs.ashbyhq.com.
+sarvam
+signoz
+Cyberhaven
+ema
+aiprise
+kong
+weave
+menlosecurity
+litmus
+quadric
+ciroos
+trailhq

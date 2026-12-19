@@ -196,7 +196,7 @@ export function RadarRow({ card, found, onChanged, languages }: {
   const matching = languages.filter((l) => card.tags.includes(l))
   const target = card.apply_target || card.url
   const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
-  const timed = card.posted_at !== null && ['greenhouse', 'lever', 'linkedin_voyager'].includes(card.source)
+  const timed = card.posted_at !== null && ['greenhouse', 'lever', 'ashby', 'linkedin_voyager'].includes(card.source)
   const detected = new Date(card.detected_at * 1000)
   const age = Date.now() / 1000 - card.detected_at
   const elapsed = Date.now() / 1000 - (card.posted_at ?? 0)

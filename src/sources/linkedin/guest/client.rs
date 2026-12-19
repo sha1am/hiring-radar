@@ -1,6 +1,6 @@
 //! The guest endpoint: HTML job cards, no auth.
 
-use crate::sources::common::{brief, status_hint};
+use crate::sources::common::{brief, http::retry_after, status_hint};
 
 /// The public "see more job postings" endpoint. `f_TPR=r3600` asks for postings
 /// from the last hour, which is exactly the freshness window this tool cares
@@ -11,17 +11,6 @@ const URL: &str = "https://www.linkedin.com/jobs-guest/jobs/api/seeMoreJobPostin
 pub enum SearchError {
     Limited(Option<i64>),
     Failed(String),
-}
-
-// HTTP Retry-After can be a delay in seconds or an absolute HTTP date.
-fn retry_after(value: &str, now: i64) -> Option<i64> {
-    let value = value.trim();
-    if let Ok(seconds) = value.parse::<u32>() {
-        return Some(now + i64::from(seconds));
-    }
-    chrono::DateTime::parse_from_rfc2822(value)
-        .ok()
-        .map(|date| date.timestamp())
 }
 
 pub struct Client {

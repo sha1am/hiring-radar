@@ -236,6 +236,8 @@ export interface Settings {
   greenhouse_boards: string[]
   lever_enabled: boolean
   lever_boards: string[]
+  ashby_enabled: boolean
+  ashby_boards: string[]
   workday_enabled: boolean
   workday_sites: string[]
   workday_lookback_days: number

@@ -28,6 +28,7 @@ mod web;
 
 use crate::config::Config;
 use crate::settings::Settings;
+use crate::sources::ashby::Ashby;
 use crate::sources::greenhouse::Greenhouse;
 use crate::sources::lever::Lever;
 use crate::sources::linkedin::{LinkedInGuest, Voyager};
@@ -144,7 +145,7 @@ async fn main() -> anyhow::Result<()> {
     // before they move into the lock.
     let live_for_profile = live.clone();
     let state = AppState {
-        release_lock: Arc::new(tokio::sync::Mutex::new(())),
+        release_ready: Arc::new(tokio::sync::Notify::new()),
         backup: backup.clone(),
         pool: pool.clone(),
         cfg: cfg.clone(),
@@ -215,6 +216,17 @@ async fn main() -> anyhow::Result<()> {
     // the dashboard therefore takes effect on its next tick, with no restart.
     let sources: Vec<(Box<dyn JobSource>, u64)> = vec![
         (
+            Box::new(Ashby::new(
+                http.clone(),
+                pool.clone(),
+                cfg.server.prune_after_days,
+            )),
+            cfg.crawl
+                .fast_board_secs
+                .unwrap_or(cfg.crawl.broad_search_secs)
+                .max(90),
+        ),
+        (
             Box::new(Greenhouse::new(
                 http.clone(),
                 pool.clone(),
@@ -271,7 +283,10 @@ async fn main() -> anyhow::Result<()> {
             loop {
                 // interval fires immediately on the first tick, so a restart
                 // with a full pool doesn't idle for tick_secs before releasing.
-                iv.tick().await;
+                tokio::select! {
+                    _ = iv.tick() => {},
+                    _ = st.release_ready.notified() => {},
+                }
                 if let Err(e) = release::run(&st).await {
                     tracing::warn!(%e, "release tick failed");
                 }
@@ -379,7 +394,7 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
             state.notify_ui();
         }
         // Keep the backfill decision fixed across every board in this cycle.
-        let backfill = enabled && db::seen_count(&state.pool, &name).await.unwrap_or(0) == 0;
+        let backfill = enabled && !db::has_baseline(&state.pool, &name).await.unwrap_or(false);
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         let mut progress = CrawlProgress::default();
         let consume = async {
@@ -397,19 +412,22 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
                 progress.ingest(&state, &name, backfill, batch).await;
             }
             Err(e) => {
+                progress.failed = true;
                 tracing::warn!(source = %name, %e, "fetch failed");
                 state
                     .with_status(&name, |s| s.last_error = Some(e.to_string()))
                     .await;
             }
         }
+        if backfill && progress.checked && !progress.failed {
+            if let Err(e) = db::record_baseline(&state.pool, &name).await {
+                tracing::warn!(source = %name, %e, "could not save crawl baseline");
+            } else {
+                state.with_status(&name, |s| s.bootstrapped = true).await;
+            }
+        }
         if progress.processed > 0 {
             tracing::info!(source = %name, new_posts = progress.processed, backfill, "crawl ingested new posts");
-            if backfill {
-                state.with_status(&name, |s| s.bootstrapped = true).await;
-            } else if let Err(e) = release::run(&state).await {
-                tracing::warn!(%e, "post-crawl release failed");
-            }
         }
 
         let extra = rand::thread_rng().gen_range(0..=jitter);
@@ -421,7 +439,7 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
         state
             .with_status(&name, |s| {
                 s.rate_limited = cooldown > 0;
-                s.end_cycle(wait);
+                s.end_cycle(wait, progress.checked);
             })
             .await;
         state.notify_ui();
@@ -431,6 +449,8 @@ async fn crawl_loop(state: AppState, source: Box<dyn JobSource>, interval: u64, 
 
 #[derive(Default)]
 struct CrawlProgress {
+    checked: bool,
+    failed: bool,
     processed: usize,
     last_update: Option<std::time::Instant>,
 }
@@ -443,6 +463,8 @@ impl CrawlProgress {
         backfill: bool,
         batch: sources::Fetched,
     ) {
+        self.checked |= batch.checked;
+        self.failed |= batch.notes.iter().any(|n| !n.ok);
         let scanned = batch.scanned.max(batch.posts.len());
         state
             .with_status(name, |s| {
@@ -453,6 +475,7 @@ impl CrawlProgress {
             .await;
 
         let mut changed = false;
+        let mut new_match = false;
         let cutoff = model::now() - state.cfg.server.prune_after_days * 86_400;
         let mut posts = batch.posts;
         posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
@@ -471,6 +494,7 @@ impl CrawlProgress {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(e) => {
+                        self.failed = true;
                         tracing::warn!(source = name, %e, "dedup failed, will retry next crawl");
                         continue;
                     }
@@ -479,6 +503,7 @@ impl CrawlProgress {
             let read_detail = name == "workday" && !post.body.trim().is_empty();
             match pipeline::ingest(state, post, backfill, repair).await {
                 Err(e) => {
+                    self.failed = true;
                     // Allow retry without dropping a candidate already inserted.
                     if repair.is_some() {
                         tracing::warn!(source = name, %e, "description recovery failed");
@@ -509,6 +534,7 @@ impl CrawlProgress {
                         })
                         .await;
                     changed |= matches!(outcome, status::Outcome::Stored { .. });
+                    new_match |= matches!(outcome, status::Outcome::Stored { .. });
                     if changed
                         && self
                             .last_update
@@ -530,6 +556,9 @@ impl CrawlProgress {
         if changed {
             state.notify_ui();
             self.last_update = Some(std::time::Instant::now());
+        }
+        if new_match && !backfill {
+            state.release_ready.notify_one();
         }
     }
 }

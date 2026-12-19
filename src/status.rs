@@ -96,10 +96,10 @@ impl SourceStatus {
         self.last_error = None;
     }
 
-    pub fn end_cycle(&mut self, next_in_secs: u64) {
+    pub fn end_cycle(&mut self, next_in_secs: u64, checked: bool) {
         self.running = false;
         self.last_run = Some(now());
-        if self.fetched > 0 {
+        if checked || self.fetched > 0 {
             self.last_success = self.last_run;
         }
         self.next_run = Some(now() + next_in_secs as i64);
@@ -166,6 +166,7 @@ impl Status {
             ("linkedin_guest", s.linkedin_guest_enabled),
             ("linkedin_voyager", s.voyager_enabled),
             ("lever", s.lever_enabled),
+            ("ashby", s.ashby_enabled),
             ("workday", s.workday_enabled),
         ] {
             let e = self.entry(name);

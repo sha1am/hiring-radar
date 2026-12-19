@@ -650,6 +650,8 @@ async fn put_settings(
     incoming.search = current.search.clone();
     incoming.settings_version = current.settings_version;
     incoming.greenhouse_boards = current.greenhouse_boards.clone();
+    incoming.lever_boards = current.lever_boards.clone();
+    incoming.ashby_boards = current.ashby_boards.clone();
     incoming.workday_sites = current.workday_sites.clone();
     // The resume is uploaded through its own endpoint (it arrives as a PDF and
     // is extracted server-side), so it is never overwritten from here.
@@ -1071,6 +1073,7 @@ fn settings_dto(live: &Settings) -> SettingsDto {
     let lists = [
         ("greenhouse", &live.greenhouse_boards),
         ("lever", &live.lever_boards),
+        ("ashby", &live.ashby_boards),
         ("workday", &live.workday_sites),
     ]
     .into_iter()
@@ -1298,7 +1301,13 @@ mod tests {
     fn settings_expose_the_company_lists_as_read_only() {
         let live: Settings = serde_json::from_str("{}").unwrap();
         let dto = settings_dto(&live);
-        assert_eq!(dto.company_lists.len(), 3);
+        assert_eq!(
+            dto.company_lists
+                .iter()
+                .map(|l| l.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["greenhouse", "lever", "ashby", "workday"]
+        );
         assert!(dto.company_lists.iter().all(|l| l.read_only));
         assert!(dto.company_lists.iter().all(|l| !l.note.is_empty()));
     }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Offline integration check. Run cargo build --locked first."""
+import gzip
 import hashlib
 import http.client
 import json
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 KEY = secrets.token_hex(32)
 TOPIC = secrets.token_hex(16)
 jobs, details, pushes = [], [], []
+ASHBY_APPLY = "https://jobs.ashbyhq.com/delta/gateway/application"
 
 
 def job(number):
@@ -29,15 +31,40 @@ class Fixture(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass
 
-    def reply(self, obj):
+    def reply(self, obj, compressed=False):
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
+        body = json.dumps(obj).encode()
+        if compressed:
+            self.send_header("Content-Encoding", "gzip")
+            body = gzip.compress(body)
         self.end_headers()
-        self.wfile.write(json.dumps(obj).encode())
+        self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/guest"):
+            return self.reply([])
         if self.path == "/demo/jobs?content=false":
-            return self.reply({"jobs": jobs})
+            return self.reply({"jobs": [None, {"id": "broken"}, *jobs]})
+        if self.path == "/lever?mode=json":
+            return self.reply([{}, dict(id="lever1", text="C++ Backend Engineer",
+                hostedUrl="https://jobs.lever.co/lever/lever1", applyUrl="",
+                createdAt=int(time.time() - 10) * 1000, categories={"location":"Bengaluru, India"},
+                descriptionPlain="Backend services in C++17 with Kafka and PostgreSQL.")])
+        if self.path == "/delta":
+            # A successful, empty first scan must not silence the first real opening.
+            if len(jobs) == 1:
+                return self.reply({"jobs": []}, compressed=True)
+            job_data = dict(title="Golang Backend Engineer", isListed=True,
+                publishedAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time()-60)),
+                location="Berlin, Germany", secondaryLocations=[{"location": "Bengaluru",
+                    "address": {"addressCountry": "India"}}], workplaceType="Hybrid",
+                descriptionHtml="<p>3+ years of experience building services in Go and Kafka.</p>",
+                jobUrl=ASHBY_APPLY.removesuffix("/application"), applyUrl=ASHBY_APPLY)
+            return self.reply({"jobs": [job_data, job_data, {},
+                dict(job_data, isListed=False, jobUrl="https://jobs.ashbyhq.com/delta/hidden"),
+                dict(job_data, publishedAt="2022-03-05T12:00:00Z",
+                     jobUrl="https://jobs.ashbyhq.com/delta/old")]}, compressed=True)
         number = int(self.path.rsplit("/", 1)[-1])
         details.append(number)
         self.reply(dict(job(number), content="5+ years of Rust, Kafka and Kubernetes experience."))
@@ -52,13 +79,14 @@ def exercise(folder, server):
     config = (ROOT / "config.render.toml").read_text()
     config = config[:config.index("[[crawl.linkedin_queries]]")] + config[config.index("[linkedin_voyager]"):]
     (folder / "config.toml").write_text(config.replace("https://ntfy.sh", server))
-    for source in ("greenhouse", "lever", "workday"):
-        (folder / f"{source}.txt").write_text("demo" if source == "greenhouse" else "")
+    for source, name in dict(greenhouse="demo", lever="lever", ashby="delta", workday="").items():
+        (folder / f"{source}.txt").write_text(name)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
     origin = "http://" + addr
     env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_GREENHOUSE_BASE=server,
+               RADAR_LEVER_BASE=server, RADAR_ASHBY_BASE=server, RADAR_LI_GUEST_BASE=server+"/guest",
                RADAR_BIND=addr, RADAR_BASE_URL=origin,
                RADAR_ACCESS_SHA256=hashlib.sha256(KEY.encode()).hexdigest())
     for boot in range(3):
@@ -95,23 +123,34 @@ def exercise(folder, server):
             headers["Content-Type"] = "application/json"
             for _ in range(100):
                 state = request("/api/bootstrap?hours=1")
-                board = next(s for s in state["status"]["sources"] if s["name"] == "greenhouse")
-                if board["last_run"] and not board["running"]:
+                boards = {s["name"]: s for s in state["status"]["sources"]}
+                if (all(boards[name]["last_run"] and not boards[name]["running"]
+                        for name in ("ashby", "greenhouse", "lever"))
+                        and (not boot or len(pushes) >= 2)):
                     break
                 time.sleep(0.05)
-            assert board["fetched"] == len(jobs), board
+            assert boards["greenhouse"]["fetched"] == len(jobs)
+            for name in ("greenhouse", "lever"):
+                assert any(not n["ok"] and "unreadable" in n["text"] for n in boards[name]["notes"])
+            assert boards["ashby"]["last_success"]
             rows = state["radar"]["items"]
-            assert len(rows) == len(jobs), board
+            assert len(rows) == (2 if boot == 0 else 4), [(r["company"], r["title"]) for r in rows]
+            lever = next(r for r in rows if r["source"] == "lever")
+            assert lever["apply_target"] == lever["url"]
             if boot == 0:
-                assert rows[0]["status"] == "backfilled" and not pushes
+                assert all(row["status"] == "backfilled" for row in rows) and not pushes
                 settings = request("/api/settings")
                 assert not settings["fresh_topic"]
                 settings["fresh_topic"] = TOPIC
                 assert request("/api/settings", "PUT", json.dumps(settings))["fresh_topic"] == TOPIC
             else:
-                assert pushes == [("/" + TOPIC, "https://example.org/apply/2")], "unexpected delivery"
+                assert sorted(pushes) == [("/" + TOPIC, "https://example.org/apply/2"),
+                                          ("/" + TOPIC, ASHBY_APPLY)], "unexpected delivery"
+                ashby = next(r for r in rows if r["source"] == "ashby")
+                assert ashby["years"] == "3+ yrs" and "India" in ashby["location"]
+                assert ashby["work_mode"] == "hybrid" and "Go" in ashby["tags"]
                 assert details == [1, 2], "description downloaded twice"
-                assert sum(row["status"] == "notified" for row in rows) == 1
+                assert sum(row["status"] == "notified" for row in rows) == 2
         finally:
             proc.terminate()
             proc.wait(timeout=5)
@@ -124,4 +163,4 @@ if __name__ == "__main__":
             exercise(Path(temp), f"http://127.0.0.1:{httpd.server_port}")
         finally:
             httpd.shutdown()
-    print("PASS: sign-in, quiet backfill, one direct application alert, no repeat after restart")
+    print("PASS: sign-in, quiet backfill, empty-board recovery, mixed feeds and no repeat alerts after restart")

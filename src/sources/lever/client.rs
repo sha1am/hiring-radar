@@ -1,6 +1,9 @@
 //! The Lever postings API: one call, one wire format.
 
-use crate::sources::common::{brief, status_hint};
+use crate::sources::common::{
+    board::{https_link, Listings, Row},
+    brief, status_hint,
+};
 use serde::Deserialize;
 
 /// Overridable so the pipeline can be exercised against a fixture server.
@@ -71,7 +74,7 @@ impl Client {
         Self { http, base }
     }
 
-    pub async fn postings(&self, slug: &str) -> Result<Vec<Posting>, String> {
+    pub async fn postings(&self, slug: &str) -> Result<Listings<Posting>, String> {
         let url = format!("{}/{slug}?mode=json", self.base.trim_end_matches('/'));
         let resp = self
             .http
@@ -92,7 +95,7 @@ impl Client {
             });
         }
 
-        resp.json::<Vec<Posting>>().await.map_err(|e| {
+        let rows = resp.json::<Vec<Row<Posting>>>().await.map_err(|e| {
             let msg = e.to_string();
             // "unreadable response" sent people looking for a schema change
             // that was never there: Stripe and GitLab publish hundreds of
@@ -103,6 +106,9 @@ impl Client {
             } else {
                 format!("unreadable response — {}", brief(&e))
             }
-        })
+        })?;
+        Ok(Listings::collect(rows, |p| {
+            !p.id.trim().is_empty() && !p.text.trim().is_empty() && https_link(&p.hosted_url)
+        }))
     }
 }

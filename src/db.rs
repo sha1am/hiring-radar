@@ -61,6 +61,7 @@ const SCHEMA: &[&str] = &[
         first_seen INTEGER NOT NULL,
         backfilled INTEGER NOT NULL DEFAULT 0
     )",
+    "CREATE TABLE IF NOT EXISTS source_baselines (source TEXT PRIMARY KEY)",
     // Persist guest search rotation and rate limits alongside the seen set.
     "CREATE TABLE IF NOT EXISTS linkedin_guest_schedule (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -383,13 +384,25 @@ pub async fn save_settings(pool: &SqlitePool, s: &crate::settings::Settings) -> 
     Ok(())
 }
 
-/// How many URNs we've already recorded for a source. Zero => first run => bootstrap.
-pub async fn seen_count(pool: &SqlitePool, source: &str) -> anyhow::Result<i64> {
-    let (n,): (i64,) = sqlx::query_as("SELECT COUNT(*) FROM seen WHERE source = ?")
+/// A successful empty first crawl is still a baseline. Retain compatibility
+/// with stored databases that only recorded individual jobs.
+pub async fn has_baseline(pool: &SqlitePool, source: &str) -> anyhow::Result<bool> {
+    Ok(sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM source_baselines WHERE source=?)
+                            OR EXISTS(SELECT 1 FROM seen WHERE source=?)",
+    )
+    .bind(source)
+    .bind(source)
+    .fetch_one(pool)
+    .await?)
+}
+
+pub async fn record_baseline(pool: &SqlitePool, source: &str) -> anyhow::Result<()> {
+    sqlx::query("INSERT OR IGNORE INTO source_baselines(source) VALUES (?)")
         .bind(source)
-        .fetch_one(pool)
+        .execute(pool)
         .await?;
-    Ok(n)
+    Ok(())
 }
 
 /// A read-only snapshot allows quick metadata checks before fetching large descriptions.
@@ -758,7 +771,7 @@ impl RadarWindow {
         if self.found {
             "detected_at > ? AND detected_at <= unixepoch() AND (posted_at IS NULL OR posted_at <= unixepoch())"
         } else if self.hours == 1 {
-            "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','linkedin_voyager')"
+            "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','ashby','linkedin_voyager')"
         } else {
             "COALESCE(posted_at, detected_at) > ? AND (posted_at IS NULL OR posted_at <= unixepoch())"
         }

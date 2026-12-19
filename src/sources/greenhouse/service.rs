@@ -7,7 +7,7 @@ use crate::sources::common::companies;
 use crate::sources::{Fetched, JobSource};
 use futures::{stream, StreamExt};
 use sqlx::SqlitePool;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub struct Greenhouse {
     client: Client,
@@ -18,6 +18,23 @@ pub struct Greenhouse {
 fn wanted(j: &Job, board: &str, seen: &HashSet<String>, cutoff: i64) -> bool {
     !seen.contains(&RawPost::key(parse::SOURCE, &format!("{board}:{}", j.id)))
         && crate::timeparse::parse_opt(j.first_published.as_deref()).is_none_or(|t| t >= cutoff)
+}
+
+/// Detail and bulk responses can omit metadata present on the listing.
+fn with_metadata(mut detail: Job, listing: Job) -> Job {
+    detail.first_published = listing.first_published.or(detail.first_published);
+    detail.company_name = listing.company_name.or(detail.company_name);
+    detail.location = detail
+        .location
+        .filter(|l| !l.name.trim().is_empty())
+        .or(listing.location);
+    if detail.title.trim().is_empty() {
+        detail.title = listing.title;
+    }
+    if !crate::sources::common::board::https_link(&detail.absolute_url) {
+        detail.absolute_url = listing.absolute_url;
+    }
+    detail
 }
 
 impl Greenhouse {
@@ -35,38 +52,60 @@ impl Greenhouse {
         seen: &HashSet<String>,
         cutoff: i64,
     ) -> Result<Fetched, String> {
-        let jobs = self.client.jobs(board, false).await?;
-        let scanned = jobs.len();
-        let pending: Vec<_> = jobs
-            .into_iter()
-            .filter(|j| wanted(j, board, seen, cutoff))
-            .collect();
+        let listings = self.client.jobs(board, false).await?;
+        let scanned = listings.jobs.len();
         let mut result = Fetched {
             scanned,
             ..Default::default()
         };
+        if listings.skipped > 0 {
+            result.fail(format!(
+                "{board} · skipped {} unreadable listings",
+                listings.skipped
+            ));
+            if scanned == 0 {
+                return Ok(result);
+            }
+        }
+        let mut pending: HashMap<_, _> = listings
+            .jobs
+            .into_iter()
+            .filter(|j| wanted(j, board, seen, cutoff))
+            .map(|j| (j.id, j))
+            .collect();
         let company = parse::company_for(board);
         if pending.len() > 4 {
-            // First crawl / busy board: one bulk call instead of a burst of GETs.
-            let ids: HashSet<_> = pending.iter().map(|j| j.id).collect();
-            result.posts.extend(
-                self.client
-                    .jobs(board, true)
-                    .await?
-                    .into_iter()
-                    .filter(|j| ids.contains(&j.id))
-                    .map(|j| parse::to_post(board, &company, j)),
-            );
+            // One bulk request instead of a burst of individual GETs.
+            let bulk = self.client.jobs(board, true).await?;
+            for detail in bulk.jobs {
+                if let Some(listing) = pending.remove(&detail.id) {
+                    result.posts.push(parse::to_post(
+                        board,
+                        &company,
+                        with_metadata(detail, listing),
+                    ));
+                }
+            }
+            if !pending.is_empty() {
+                result.fail(format!(
+                    "{board} · {} missing job details, will retry",
+                    pending.len()
+                ));
+            }
         } else {
-            for job in pending {
+            let mut sorted: Vec<_> = pending.into_values().collect();
+            sorted.sort_by_key(|j| {
+                std::cmp::Reverse(crate::timeparse::parse_opt(j.first_published.as_deref()))
+            });
+            for job in sorted {
                 match self.client.detail(board, job.id).await {
-                    Ok(mut detail) if detail.id == job.id => {
-                        // The single-job endpoint may omit a board-level timestamp.
-                        detail.first_published = job.first_published.or(detail.first_published);
-                        detail.company_name = job.company_name.or(detail.company_name);
-                        result.posts.push(parse::to_post(board, &company, detail));
+                    Ok(detail) if detail.id == job.id => {
+                        result.posts.push(parse::to_post(
+                            board,
+                            &company,
+                            with_metadata(detail, job),
+                        ));
                     }
-                    // The next poll retries these IDs, since no seen record is written.
                     _ => result.fail(format!(
                         "{board}: could not read job {}, will retry",
                         job.id

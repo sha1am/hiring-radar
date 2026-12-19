@@ -1,6 +1,9 @@
 //! The Greenhouse boards API: one call, one wire format.
 
-use crate::sources::common::{brief, status_hint};
+use crate::sources::common::{
+    board::{https_link, Listings, Row},
+    brief, status_hint,
+};
 use serde::Deserialize;
 
 /// Where the board API lives. Overridable so the pipeline can be exercised
@@ -15,7 +18,7 @@ pub struct Client {
 
 #[derive(Deserialize)]
 pub struct Resp {
-    pub jobs: Vec<Job>,
+    pub jobs: Vec<Row<Job>>,
 }
 
 #[derive(Deserialize)]
@@ -55,7 +58,7 @@ impl Client {
     /// does the same thing with it — shows it on the dashboard next to the board
     /// it belongs to — and a wrong board token is not a condition any code can
     /// recover from, only a person can.
-    pub async fn jobs(&self, board: &str, include_content: bool) -> Result<Vec<Job>, String> {
+    pub async fn jobs(&self, board: &str, include_content: bool) -> Result<Listings<Job>, String> {
         let url = format!(
             "{}/{board}/jobs?content={include_content}",
             self.base.trim_end_matches('/')
@@ -96,7 +99,9 @@ impl Client {
                 format!("unreadable response — {}", brief(&e))
             }
         })?;
-        Ok(data.jobs)
+        Ok(Listings::collect(data.jobs, |job| {
+            job.id > 0 && !job.title.trim().is_empty() && https_link(&job.absolute_url)
+        }))
     }
 
     pub async fn detail(&self, board: &str, id: i64) -> Result<Job, String> {

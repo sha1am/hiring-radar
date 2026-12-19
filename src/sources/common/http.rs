@@ -29,6 +29,17 @@ pub fn status_hint(code: u16) -> &'static str {
     }
 }
 
+// HTTP Retry-After can be a delay in seconds or an absolute HTTP date.
+pub fn retry_after(value: &str, now: i64) -> Option<i64> {
+    let value = value.trim();
+    if let Ok(seconds) = value.parse::<u32>() {
+        return Some(now + i64::from(seconds));
+    }
+    chrono::DateTime::parse_from_rfc2822(value)
+        .ok()
+        .map(|date| date.timestamp())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

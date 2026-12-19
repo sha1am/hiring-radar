@@ -16,12 +16,9 @@ const MAX_SEND_ATTEMPTS: i64 = 3;
 /// budget. It runs on a short tick AND immediately after each crawl batch, so
 /// exceptional posts go out within seconds while the cap is never exceeded.
 ///
-/// It is idempotent and safe to call concurrently — DB `mark_fired` enforces
-/// exactly-once via a UNIQUE constraint, so a race just no-ops the loser.
+/// A single worker serializes budget checks. The database also keeps a
+/// unique claim for each delivered candidate across restarts.
 pub async fn run(state: &AppState) -> anyhow::Result<()> {
-    let Ok(_guard) = state.release_lock.try_lock() else {
-        return Ok(());
-    };
     let live = state.settings().await;
     let rel = live.as_ref();
 
