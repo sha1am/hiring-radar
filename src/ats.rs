@@ -574,17 +574,39 @@ pub fn assess(
 
     // Keep an explicitly sought language visible even when the résumé
     // doesn't establish a specific duration. Flag it for review.
-    let check = check.or_else(|| {
-        post.body.trim().is_empty().then(|| {
-            "Only the title and location are available. Check the full requirements.".into()
+    let check = check
+        .or_else(|| {
+            post.body.trim().is_empty().then(|| {
+                "Only the title and location are available. Check the full requirements.".into()
+            })
         })
-    });
+        .or_else(|| {
+            // A senior title may be realistic at three years if the employer
+            // says so. Without a range, keep it visible but flag the step up.
+            if facts.years_min.is_some() || facts.years_max.is_some() {
+                return None;
+            }
+            let want = facts.level.as_deref()?;
+            let have = profile.level.as_deref()?;
+            (ladder(want)? > ladder(have)?).then(|| {
+                format!(
+                "This {want} role lists no experience range. Your résumé suggests {have} level."
+            )
+            })
+        });
     let score = if check.is_some() {
         score.min(71.)
     } else {
         score
     };
-    let verdict = verdict_for(score, &dimensions, blind, facts.years_min.is_some());
+    let experience_gap = match profile.years {
+        Some(have) => {
+            facts.years_min.is_some_and(|min| have < min)
+                || facts.years_max.is_some_and(|max| have > max)
+        }
+        None => facts.years_min.is_some() || facts.years_max.is_some(),
+    };
+    let verdict = verdict_for(score, &dimensions, blind, experience_gap);
     let mut reason = reason_for(verdict, &dimensions, &missing, blind);
     if let Some(note) = check {
         reason = format!("{note} {reason}");
@@ -939,6 +961,18 @@ fn years_fit(
     met: &mut Vec<String>,
     missing: &mut Vec<String>,
 ) -> Dimension {
+    // The 'all experience levels' view and Saved can include roles outside
+    // the profile range. A minimum alone cannot establish a fit there.
+    if let (Some(have), Some(max)) = (p.years, f.years_max) {
+        if have > max {
+            return Dimension {
+                name: "years".into(),
+                fit: 0.55,
+                weight: W_YEARS,
+                note: format!("up to {max} years listed, you have {have}"),
+            };
+        }
+    }
     let (Some(have), Some(want)) = (p.years, f.years_min) else {
         return Dimension {
             name: "years".into(),
@@ -1161,7 +1195,7 @@ fn location_fit(post: &RawPost, s: &Settings) -> Dimension {
 /// years than you have, and telling you to apply to that is telling you to
 /// waste an afternoon. So a hard shortfall on years or stack caps the verdict
 /// regardless of the sum.
-fn verdict_for(score: f64, dims: &[Dimension], blind: bool, stated_minimum: bool) -> Verdict {
+fn verdict_for(score: f64, dims: &[Dimension], blind: bool, experience_gap: bool) -> Verdict {
     let fit_of = |name: &str| {
         dims.iter()
             .find(|d| d.name == name)
@@ -1196,14 +1230,8 @@ fn verdict_for(score: f64, dims: &[Dimension], blind: bool, stated_minimum: bool
         _ => Verdict::Skip,
     };
 
-    // A two-year shortfall is a considered application, not a slam dunk, and
-    // the weighted sum does not say so on its own: being two years short costs
-    // nine points out of a hundred, which a perfect stack swamps. The first
-    // version of this returned "Meets what it asks for. Missing 2 more years."
-    // — a sentence that contradicts itself, and the contradiction was the
-    // model telling on itself.
-    // A missing minimum is uncertainty, not a shortfall.
-    if plain == Verdict::Apply && stated_minimum && fit_of("years") < 0.8 {
+    // A great stack should not erase an explicit experience mismatch.
+    if plain == Verdict::Apply && experience_gap {
         return Verdict::Stretch;
     }
     plain
@@ -1402,6 +1430,39 @@ mod tests {
     }
 
     #[test]
+    fn higher_level_needs_evidence_before_recommending_a_strong_fit() {
+        let mut role = facts("backend", "senior", 3, &["Go", "Kafka"]);
+        let evaluate = |role: &Facts| {
+            assess(
+                &candidate(),
+                role,
+                &post(
+                    "Senior Backend Engineer",
+                    "Go and Kafka.",
+                    "Bengaluru, India",
+                ),
+                &settings(),
+                None,
+            )
+        };
+        assert_eq!(evaluate(&role).verdict.as_deref(), Some("apply"));
+        role.years_min = None;
+        let unknown = evaluate(&role);
+        assert_eq!(unknown.verdict.as_deref(), Some("stretch"));
+        assert!(unknown.score <= 71. && unknown.reason.contains("no experience range"));
+        role.level = Some("mid".into());
+        assert_eq!(evaluate(&role).verdict.as_deref(), Some("apply"));
+        role.years_min = Some(1);
+        role.years_max = Some(2);
+        let junior = evaluate(&role);
+        assert_eq!(junior.verdict.as_deref(), Some("stretch"));
+        assert!(!junior.met.contains(&"1+ years".into()));
+        assert!(junior.dimensions[1].note.contains("up to 2 years"));
+        role.years_min = None;
+        assert_eq!(evaluate(&role).verdict.as_deref(), Some("stretch"));
+    }
+
+    #[test]
     fn the_right_job_scores_well_and_says_apply() {
         let a = assess(
             &candidate(),
@@ -1485,10 +1546,7 @@ mod tests {
             &settings(),
             None,
         );
-        assert!(
-            matches!(a.verdict.as_deref(), Some("stretch") | Some("apply")),
-            "{a:?}"
-        );
+        assert_eq!(a.verdict.as_deref(), Some("stretch"), "{a:?}");
     }
 
     #[test]
