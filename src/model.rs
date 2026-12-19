@@ -154,6 +154,7 @@ pub struct Candidate {
     /// floor and the settling window. See `settings::instant_stack`.
     pub instant: bool,
     pub status: String,
+    pub saved_at: Option<i64>,
     pub detected_at: i64,
     pub posted_at: Option<i64>,
     /// Written by the pipeline and read by the release engine's SQL, not by

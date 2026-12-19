@@ -1,6 +1,7 @@
 use crate::model::{now, Candidate};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
+use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
 const SCHEMA: &[&str] = &[
@@ -88,6 +89,8 @@ const SCHEMA: &[&str] = &[
 
 /// Additive migrations. Only an existing column can be skipped.
 const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE candidates ADD COLUMN saved_at INTEGER",
+    "CREATE INDEX IF NOT EXISTS idx_saved ON candidates(saved_at DESC) WHERE saved_at IS NOT NULL",
     "ALTER TABLE seen ADD COLUMN detail_read INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE seen ADD COLUMN detail_failures INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE candidates ADD COLUMN countries TEXT",
@@ -640,6 +643,8 @@ pub async fn eligible(pool: &SqlitePool) -> anyhow::Result<Vec<Candidate>> {
 /// window.
 #[derive(Debug, Default, Clone)]
 pub struct RadarFilter {
+    /// Temporary language focus. Independent of persistent Search and stack OR chips.
+    pub language: String,
     /// Free text over title, company, location and the matched resume terms.
     pub q: String,
     pub source: String,
@@ -773,16 +778,124 @@ pub async fn fresh_matches(pool: &SqlitePool, floor: f64) -> anyhow::Result<Vec<
     .await?)
 }
 
-/// The window, narrowed by whatever the dashboard controls are set to.
+#[cfg(test)]
 pub async fn recent_filtered(
     pool: &SqlitePool,
     range: RadarWindow,
     f: &RadarFilter,
-    limit: i64,
+    limit: usize,
 ) -> anyhow::Result<Vec<Candidate>> {
+    Ok(radar_matches(pool, range, f, limit).await?.items)
+}
+
+#[derive(Default)]
+pub struct RadarMatches {
+    pub items: Vec<Candidate>,
+    pub language_counts: HashMap<String, usize>,
+    pub all_languages: usize,
+    pub matching: usize,
+    pub total_in_window: i64,
+    pub sources: BTreeSet<String>,
+    pub statuses: BTreeSet<String>,
+    pub tags: HashMap<String, i64>,
+    pub roles: HashMap<String, i64>,
+    pub levels: HashMap<String, i64>,
+    pub work_modes: HashMap<String, i64>,
+    pub regions: HashMap<String, i64>,
+    pub verdicts: HashMap<String, i64>,
+    pub gaps: HashMap<String, i64>,
+}
+
+#[derive(sqlx::FromRow)]
+struct RadarIndexRow {
+    id: i64,
+    source: String,
+    status: String,
+    tags: Option<String>,
+    role: Option<String>,
+    level: Option<String>,
+    work_mode: Option<String>,
+    region: Option<String>,
+    verdict: Option<String>,
+    missing: Option<String>,
+    matches_filters: bool,
+}
+
+impl RadarMatches {
+    /// Collect filter choices and decide whether this row belongs in the feed.
+    /// Language counts include all matches for the other controls. The advanced
+    /// choices stay available when narrowing to a specific role or technology.
+    fn include(&mut self, row: RadarIndexRow, f: &RadarFilter) -> bool {
+        self.statuses.insert(row.status.clone());
+        self.sources.insert(row.source);
+        if (row.status == "dismissed") != (f.status == "dismissed") {
+            return false;
+        }
+        self.total_in_window += 1;
+        let tags = row
+            .tags
+            .as_deref()
+            .unwrap_or_default()
+            .split(',')
+            .filter(|t| !t.is_empty())
+            .collect::<BTreeSet<_>>();
+        let focused = f.language.is_empty() || tags.contains(f.language.as_str());
+        if row.matches_filters {
+            self.all_languages += 1;
+            for &tag in &tags {
+                if crate::tags::is_language(tag) {
+                    *self.language_counts.entry(tag.to_owned()).or_default() += 1;
+                }
+            }
+        }
+        if !focused {
+            return false;
+        }
+
+        for tag in tags {
+            *self.tags.entry(tag.to_owned()).or_default() += 1;
+        }
+        for (counts, value) in [
+            (&mut self.roles, row.role),
+            (&mut self.levels, row.level),
+            (&mut self.work_modes, row.work_mode),
+            (&mut self.regions, row.region),
+            (&mut self.verdicts, row.verdict),
+        ] {
+            if let Some(value) = value.filter(|v| !v.is_empty()) {
+                *counts.entry(value).or_default() += 1;
+            }
+        }
+        if !row.matches_filters {
+            return false;
+        }
+        self.matching += 1;
+        if !matches!(row.status.as_str(), "dismissed" | "applied" | "sent") {
+            for item in crate::tags::decode(row.missing.as_deref().unwrap_or_default()) {
+                if !item.contains("year") && !item.contains("level") && !item.contains("background")
+                {
+                    *self.gaps.entry(item).or_default() += 1;
+                }
+            }
+        }
+        true
+    }
+}
+
+/// One scan of the active window for all facets and totals. Filter in SQL
+/// before limiting, then load descriptions only for the displayed page.
+pub async fn radar_matches(
+    pool: &SqlitePool,
+    range: RadarWindow,
+    f: &RadarFilter,
+    limit: usize,
+) -> anyhow::Result<RadarMatches> {
     let cutoff = range.cutoff;
     let window = range.predicate();
     let like = format!("%{}%", f.q.to_lowercase());
+    // An exact language query should find Golang in a description without
+    // counting Google or Django as evidence of Go.
+    let language_query = crate::tags::language_label(&f.q).map(crate::tags::needle);
 
     // The tag clause is the one part that cannot be a fixed string: it is an OR
     // over however many chips are selected. Built with placeholders and bound
@@ -829,40 +942,36 @@ pub async fn recent_filtered(
         c
     };
 
-    // Dismissing is the one status that is a decision rather than a state a
-    // row arrived in: it means "I have dealt with this, stop showing it to me".
-    // Leaving those rows on the board makes the dismiss button look like it did
-    // nothing. They stay reachable by asking for them in the status filter.
     let sql = format!(
-        "SELECT * FROM matching_candidates
-         WHERE {window}
-           AND (? = '' OR source = ?)
+        "SELECT id, source, status, tags, role, level, work_mode, region, verdict, missing,
+         COALESCE((? = '' OR source = ?)
            AND (? = '' OR status = ?)
-           AND (status != 'dismissed' OR ? = 'dismissed')
            AND (? = '' OR tier = ?)
            AND score >= ?
-           AND (? = '' OR (
+           AND CASE WHEN ? IS NOT NULL THEN instr(COALESCE(tags,''), ?) > 0
+               ELSE (? = '' OR (
                  lower(title) LIKE ?
               OR lower(company) LIKE ?
               OR lower(COALESCE(location, '')) LIKE ?
               OR lower(COALESCE(match_terms, '')) LIKE ?
-           ))
-         {tag_clause}{role_clause}{level_clause}{mode_clause}{region_clause}{verdict_clause}{years_clause}
-         ORDER BY {order}
-         LIMIT ?",
+           )) END
+         {tag_clause}{role_clause}{level_clause}{mode_clause}{region_clause}{verdict_clause}{years_clause},
+         0) AS matches_filters
+         FROM matching_candidates WHERE {window}
+         ORDER BY {order}",
         order = f.sort.clause(range.found)
     );
 
-    let mut query = sqlx::query_as::<_, Candidate>(&sql)
-        .bind(cutoff)
+    let mut query = sqlx::query_as::<_, RadarIndexRow>(&sql)
         .bind(&f.source)
         .bind(&f.source)
-        .bind(&f.status)
         .bind(&f.status)
         .bind(&f.status)
         .bind(&f.tier)
         .bind(&f.tier)
         .bind(f.min_score)
+        .bind(&language_query)
+        .bind(&language_query)
         .bind(&f.q)
         .bind(&like)
         .bind(&like)
@@ -890,72 +999,31 @@ pub async fn recent_filtered(
         query = query.bind(n);
     }
 
-    let rows = query.bind(limit).fetch_all(pool).await?;
-    Ok(rows)
-}
-
-/// Every tech tag present in the window, with how many posts carry it, most
-/// common first. The chips are built from this so they only ever offer
-/// something that can return a result.
-pub async fn tag_facets(
-    pool: &SqlitePool,
-    range: RadarWindow,
-) -> anyhow::Result<Vec<(String, i64)>> {
-    let cutoff = range.cutoff;
-    let window = range.predicate();
-    let rows: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT tags FROM matching_candidates
-         WHERE {window} AND tags IS NOT NULL AND tags != ''"
-    ))
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
-
-    let mut counts: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    for (t,) in rows {
-        for tag in crate::tags::decode(&t) {
-            *counts.entry(tag).or_insert(0) += 1;
+    let mut tx = pool.begin().await?;
+    let index = query.bind(cutoff).fetch_all(&mut *tx).await?;
+    let mut results = RadarMatches::default();
+    let mut ids = Vec::new();
+    for row in index {
+        let id = row.id;
+        if results.include(row, f) && ids.len() < limit {
+            ids.push(id);
         }
     }
-    let mut out: Vec<(String, i64)> = counts.into_iter().collect();
-    // Count first, then name, so the order is stable between refreshes rather
-    // than shuffling chips under the cursor.
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    Ok(out)
-}
-
-/// The distinct sources and statuses actually present in the window, so the
-/// filter dropdowns offer only choices that can return something.
-pub async fn radar_facets(
-    pool: &SqlitePool,
-    range: RadarWindow,
-) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    let cutoff = range.cutoff;
-    let window = range.predicate();
-    let sources: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT DISTINCT source FROM matching_candidates
-         WHERE {window} ORDER BY source"
-    ))
-    .bind(cutoff)
-    .fetch_all(pool)
+    // The JSON array carries the SQL sort order through the primary-key lookup.
+    results.items = sqlx::query_as::<_, Candidate>(
+        "SELECT c.* FROM json_each(?) page JOIN candidates c ON c.id=page.value ORDER BY page.key",
+    )
+    .bind(serde_json::to_string(&ids)?)
+    .fetch_all(&mut *tx)
     .await?;
-    let statuses: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT DISTINCT status FROM matching_candidates
-         WHERE {window} ORDER BY status"
-    ))
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
-    Ok((
-        sources.into_iter().map(|(s,)| s).collect(),
-        statuses.into_iter().map(|(s,)| s).collect(),
-    ))
+    tx.commit().await?;
+    Ok(results)
 }
 
 /// How many rows the radar is holding, for the dashboard counter.
 pub async fn recent_count(pool: &SqlitePool, range: RadarWindow) -> anyhow::Result<i64> {
     let (n,): (i64,) = sqlx::query_as(&format!(
-        "SELECT COUNT(*) FROM matching_candidates WHERE {}",
+        "SELECT COUNT(*) FROM matching_candidates WHERE {} AND status != 'dismissed'",
         range.predicate()
     ))
     .bind(range.cutoff)
@@ -1005,7 +1073,7 @@ pub async fn purge_outside_locations(
         return Ok(0);
     }
     let rows = sqlx::query_as::<_, Candidate>(
-        "SELECT * FROM candidates WHERE status NOT IN ('sent', 'applied')",
+        "SELECT * FROM candidates WHERE saved_at IS NULL AND status NOT IN ('sent', 'applied')",
     )
     .fetch_all(pool)
     .await?;
@@ -1024,7 +1092,7 @@ pub async fn purge_outside_locations(
     let mut removed = 0u64;
     for chunk in doomed.chunks(400) {
         let marks = vec!["?"; chunk.len()].join(",");
-        let sql = format!("DELETE FROM candidates WHERE id IN ({marks})");
+        let sql = format!("DELETE FROM candidates WHERE id IN ({marks}) AND saved_at IS NULL AND status NOT IN ('sent','applied')");
         let mut q = sqlx::query(&sql);
         for id in chunk {
             q = q.bind(id);
@@ -1032,6 +1100,34 @@ pub async fn purge_outside_locations(
         removed += q.execute(pool).await?.rows_affected();
     }
     Ok(removed)
+}
+
+/// The shortlist is independent of changing search preferences, but follows
+/// the same retention policy. A save must never restart the alert lifecycle.
+pub async fn saved(pool: &SqlitePool) -> anyhow::Result<Vec<Candidate>> {
+    Ok(sqlx::query_as::<_, Candidate>(
+        "SELECT * FROM candidates WHERE saved_at IS NOT NULL
+         AND status NOT IN ('applied','sent','dismissed')
+         AND COALESCE(posted_at,detected_at) > ?
+         ORDER BY saved_at DESC, id DESC",
+    )
+    .bind(now() - crate::config::MAX_JOB_DAYS * 86400)
+    .fetch_all(pool)
+    .await?)
+}
+
+pub async fn set_saved(pool: &SqlitePool, id: i64, saved: bool) -> anyhow::Result<bool> {
+    let result = sqlx::query(
+        "UPDATE candidates SET saved_at = CASE WHEN ? THEN COALESCE(saved_at,unixepoch()) END
+         WHERE id=? AND status NOT IN ('applied','sent','dismissed')
+         AND COALESCE(posted_at,detected_at) > ?",
+    )
+    .bind(saved)
+    .bind(id)
+    .bind(now() - crate::config::MAX_JOB_DAYS * 86400)
+    .execute(pool)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 /// The UI freezes these IDs when the user starts confirmation. A listing
@@ -1043,7 +1139,7 @@ pub async fn dismiss_ids(pool: &SqlitePool, ids: &[i64]) -> anyhow::Result<u64> 
         let marks = vec!["?"; chunk.len()].join(",");
         let sql = format!(
             "UPDATE candidates SET status = 'dismissed'
-            WHERE id IN ({marks}) AND status NOT IN ('applied','sent','dismissed')"
+            WHERE id IN ({marks}) AND saved_at IS NULL AND status NOT IN ('applied','sent','dismissed')"
         );
         let mut q = sqlx::query(&sql);
         for id in chunk {
@@ -1162,10 +1258,13 @@ pub async fn set_draft(
 pub async fn set_status(pool: &SqlitePool, id: i64, status: &str) -> anyhow::Result<bool> {
     let mut tx = pool.begin().await?;
     let updated = sqlx::query(
-        "UPDATE candidates SET status = ? WHERE id = ?
+        "UPDATE candidates SET status = ?,
+         saved_at = CASE WHEN ? IN ('applied','sent','dismissed') THEN NULL ELSE saved_at END
+         WHERE id = ?
         AND status <> ? AND status NOT IN ('sent','applied')
         AND (? <> 'undeliverable' OR status = 'scored')",
     )
+    .bind(status)
     .bind(status)
     .bind(id)
     .bind(status)
@@ -1370,41 +1469,6 @@ pub async fn unenriched_count(pool: &SqlitePool) -> anyhow::Result<i64> {
     Ok(n)
 }
 
-/// Distinct values of one enrichment column in the window, with counts.
-///
-/// Facets have to come from what is actually on the board: offering a "staff"
-/// chip when nothing is staff-level is a filter that can only disappoint. The
-/// column name is not user input — it comes from a fixed list in the caller —
-/// so interpolating it is safe here in a way it would never be for a value.
-pub async fn fact_facets(
-    pool: &SqlitePool,
-    column: &str,
-    range: RadarWindow,
-) -> anyhow::Result<Vec<(String, i64)>> {
-    const ALLOWED: &[&str] = &[
-        "role",
-        "level",
-        "work_mode",
-        "employment",
-        "region",
-        "verdict",
-    ];
-    if !ALLOWED.contains(&column) {
-        anyhow::bail!("not a facetable column: {column}");
-    }
-    let cutoff = range.cutoff;
-    let window = range.predicate();
-    let rows: Vec<(String, i64)> = sqlx::query_as(&format!(
-        "SELECT {column}, COUNT(*) FROM matching_candidates
-         WHERE {window} AND {column} IS NOT NULL AND {column} != ''
-         GROUP BY {column} ORDER BY COUNT(*) DESC"
-    ))
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
-    Ok(rows)
-}
-
 /// Fill in `region` for rows that predate the column, or whose location was
 /// only worked out later.
 ///
@@ -1433,50 +1497,6 @@ pub async fn backfill_regions(pool: &SqlitePool) -> anyhow::Result<u64> {
         filled += 1;
     }
     Ok(filled)
-}
-
-/// What the board says you are most often missing.
-///
-/// Every assessment records the requirements a posting wanted that you do not
-/// have. Across a few hundred postings those aggregate into the one output a
-/// job seeker never gets from an ATS: not "you were rejected" but "this is the
-/// thing that keeps rejecting you".
-///
-/// Only genuinely actionable rows count — a posting you already dismissed or
-/// applied to is not telling you anything about what to learn next.
-pub async fn common_gaps(
-    pool: &SqlitePool,
-    range: RadarWindow,
-    limit: usize,
-) -> anyhow::Result<Vec<(String, i64)>> {
-    let cutoff = range.cutoff;
-    let window = range.predicate();
-    let rows: Vec<(String,)> = sqlx::query_as(&format!(
-        "SELECT missing FROM matching_candidates
-         WHERE {window}
-           AND COALESCE(missing, '') != ''
-           AND status NOT IN ('dismissed', 'applied', 'sent', 'expired')"
-    ))
-    .bind(cutoff)
-    .fetch_all(pool)
-    .await?;
-
-    let mut tally: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
-    for (raw,) in rows {
-        for item in crate::tags::decode(&raw) {
-            // "2 more years" is a fact about one posting, not a gap you can go
-            // and close, so it never becomes advice.
-            if item.contains("year") || item.contains("level") || item.contains("background") {
-                continue;
-            }
-            *tally.entry(item).or_default() += 1;
-        }
-    }
-
-    let mut out: Vec<(String, i64)> = tally.into_iter().collect();
-    out.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
-    out.truncate(limit);
-    Ok(out)
 }
 
 /// Rewrite one row's assessment — used when the LLM pass sharpens the facts a
@@ -1698,32 +1718,32 @@ mod tests {
                 .unwrap();
         }
         let posted = RadarWindow::new(1, false);
-        let rows = recent_filtered(pool, posted, &RadarFilter::default(), 10)
+        let page = radar_matches(pool, posted, &RadarFilter::default(), 10)
             .await
             .unwrap();
         assert_eq!(
-            rows.iter().map(|row| row.urn.as_str()).collect::<Vec<_>>(),
+            page.items
+                .iter()
+                .map(|row| row.urn.as_str())
+                .collect::<Vec<_>>(),
             ["history", "new"]
         );
         assert_eq!(recent_count(pool, posted).await.unwrap(), 2);
         assert_eq!(
-            radar_facets(pool, posted).await.unwrap().0,
+            page.sources.into_iter().collect::<Vec<_>>(),
             ["greenhouse", "lever"]
         );
-        assert!(tag_facets(pool, posted).await.unwrap().is_empty());
-        assert!(common_gaps(pool, posted, 10).await.unwrap().is_empty());
-        assert!(fact_facets(pool, "role", posted).await.unwrap().is_empty());
+        assert!(page.tags.is_empty());
+        assert!(page.gaps.is_empty());
+        assert!(page.roles.is_empty());
         let found = RadarWindow::new(1, true);
-        let discoveries = recent_filtered(pool, found, &RadarFilter::default(), 10)
+        let page = radar_matches(pool, found, &RadarFilter::default(), 10)
             .await
             .unwrap();
+        let discoveries = page.items;
         assert_eq!(discoveries.len(), 5);
         assert_eq!(recent_count(pool, found).await.unwrap(), 5);
-        assert!(radar_facets(pool, found)
-            .await
-            .unwrap()
-            .0
-            .contains(&"workday".to_string()));
+        assert!(page.sources.contains("workday"));
         assert!(discoveries.iter().all(|row| row.urn != "future"));
         let fresh = fresh_matches(pool, 55.).await.unwrap();
         assert_eq!(fresh.len(), 1);
@@ -1830,6 +1850,111 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn language_counts_respect_filters_and_include_matches_beyond_the_first_page() {
+        let (_serial, pool) = fixture().await;
+        for (urn, location, tags, status) in [
+            ("mixed", "Pune", ",Go,Rust,Rust,", "scored"),
+            ("cpp", "Pune", ",C++,", "scored"),
+            ("go", "Pune", ",Go,", "scored"),
+            ("other", "Chennai", ",Go,", "scored"),
+            ("dismissed", "Pune", ",Go,Rust,", "dismissed"),
+        ] {
+            insert_at(pool, urn, location, status).await;
+            sqlx::query("UPDATE candidates SET tags=? WHERE urn=?")
+                .bind(tags)
+                .bind(urn)
+                .execute(pool)
+                .await
+                .unwrap();
+        }
+        let window = RadarWindow::new(24, true);
+        let mut filter = RadarFilter {
+            language: "Rust".into(),
+            q: "Pune".into(),
+            ..Default::default()
+        };
+        let results = radar_matches(pool, window, &filter, 1).await.unwrap();
+        assert_eq!(recent_count(pool, window).await.unwrap(), 4);
+        assert_eq!(results.all_languages, 3);
+        assert_eq!(results.matching, 1);
+        assert_eq!(results.items[0].urn, "mixed");
+        assert_eq!(results.language_counts["Go"], 2);
+        assert_eq!(results.language_counts["Rust"], 1);
+        assert_eq!(results.language_counts["C++"], 1);
+        assert_eq!(results.tags["Rust"], 1);
+        assert!(!results.tags.contains_key("C++"));
+        assert!(results.statuses.contains("dismissed"));
+        filter.language = "Go".into();
+        let results = radar_matches(pool, window, &filter, 1).await.unwrap();
+        assert_eq!(results.matching, 2);
+        assert_eq!(results.items.len(), 1);
+        assert_eq!(results.items[0].urn, "go");
+        filter.tags = vec!["Rust".into()];
+        assert_eq!(
+            radar_matches(pool, window, &filter, 1)
+                .await
+                .unwrap()
+                .matching,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn exact_language_search_uses_tags_instead_of_company_or_title_substrings() {
+        let (_serial, pool) = fixture().await;
+        insert_at(pool, "go", "Pune", "scored").await;
+        insert_at(pool, "django", "Pune", "scored").await;
+        sqlx::query("UPDATE candidates SET tags=',Go,' WHERE urn='go'")
+            .execute(pool)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE candidates SET company='Google', title='Django Engineer', tags=',Python,' WHERE urn='django'").execute(pool).await.unwrap();
+        for (term, expected) in [
+            ("Go", "go"),
+            ("golang", "go"),
+            ("Google", "django"),
+            ("Python", "django"),
+        ] {
+            let filter = RadarFilter {
+                q: term.into(),
+                ..Default::default()
+            };
+            let matches = radar_matches(pool, RadarWindow::new(24, true), &filter, 5)
+                .await
+                .unwrap();
+            assert_eq!(matches.matching, 1);
+            assert_eq!(matches.items[0].urn, expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn saving_survives_bulk_actions_and_search_changes_until_handled_or_pruned() {
+        let (_serial, pool) = fixture().await;
+        let c = candidate(pool, "saved").await;
+        assert!(set_saved(pool, c.id, true).await.unwrap());
+        let row = saved(pool).await.unwrap().pop().unwrap();
+        assert_eq!(row.status, c.status);
+        assert!(set_saved(pool, c.id, true).await.unwrap());
+        assert_eq!(dismiss_ids(pool, &[c.id]).await.unwrap(), 0);
+        let mut settings = india_only();
+        settings.search = crate::search::Search::india();
+        save_settings(pool, &settings).await.unwrap();
+        assert_eq!(saved(pool).await.unwrap()[0].saved_at, row.saved_at);
+        assert!(set_saved(pool, c.id, false).await.unwrap());
+        assert!(saved(pool).await.unwrap().is_empty());
+        assert!(set_saved(pool, c.id, true).await.unwrap());
+        assert!(set_status(pool, c.id, "applied").await.unwrap());
+        assert!(!set_saved(pool, c.id, true).await.unwrap());
+        assert!(saved(pool).await.unwrap().is_empty());
+        assert!(get(pool, c.id).await.unwrap().unwrap().saved_at.is_none());
+        insert_at(pool, "old", "India", "expired").await;
+        sqlx::query("UPDATE candidates SET saved_at=unixepoch(), posted_at=unixepoch()-700000 WHERE urn='old'")
+            .execute(pool).await.unwrap();
+        assert!(saved(pool).await.unwrap().is_empty());
+        assert_eq!(prune_candidates(pool, 7 * 86400).await.unwrap(), 1);
+    }
+
+    #[tokio::test]
     async fn active_search_applies_before_limits_and_preserves_other_countries() {
         let (_serial, pool) = fixture().await;
         for (urn, location, tags) in [
@@ -1860,7 +1985,14 @@ mod tests {
                 .urn,
             "remote"
         );
-        assert_eq!(tag_facets(pool, window).await.unwrap().len(), 2);
+        assert_eq!(
+            radar_matches(pool, window, &RadarFilter::default(), 1)
+                .await
+                .unwrap()
+                .tags
+                .len(),
+            2
+        );
         assert_eq!(outbox_count(pool, 0.).await.unwrap(), 2);
         assert_eq!(eligible(pool).await.unwrap().len(), 2);
         assert_eq!(purge_outside_locations(pool, &settings).await.unwrap(), 0);

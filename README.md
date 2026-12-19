@@ -17,7 +17,20 @@ posting can appear here when its board is first scanned. The row shows the
 source date alongside the discovery time. Open **Job details** to read the full description when available,
 mark an application or dismiss a job. Marking a job as applied only updates
 your tracker. Bulk dismissal uses the IDs visible at the start of confirmation,
-so newly arriving openings survive. Time ranges and filters are bookmarkable.
+so newly arriving openings survive. Saved, applied and sent jobs are protected
+from bulk dismissal. Time ranges and filters are bookmarkable.
+
+Use **Save** to put a job on the **Saved** tab across devices. Select **Saved**
+on a card to remove it from that list. A job stays on the shortlist when you
+change Search, and leaves when you mark it applied, send an application,
+dismiss it or reach the seven-day cutoff. Saving never extends that cutoff.
+
+Select a language above the feed to focus on it temporarily. Counts cover
+all matches for the current time window and filters, including those beyond
+the first 200. A job mentioning two languages counts under both and once under
+**All**. Exact language searches such as “Go” and “Golang” use the technology
+tags extracted from titles and descriptions. Choose **Newest** to catch recent
+openings or **Best fit** to rank by match score.
 
 ### Search and résumé matching
 
@@ -34,6 +47,9 @@ profile can match a 2–4 year role or a 3+ year role. Jobs without a number
 stay visible with a “Years not stated” label, except for clear seniority
 mismatches. Choose **Only matching stated requirements** to hide those
 listings too, or **All experience levels** to review all retained matches.
+If a job is above your résumé level and gives no experience range, it can
+score at most **Stretch**. A stated range that includes your experience can
+still earn **Strong fit**. Jobs outside the range cannot earn Strong fit.
 Without a known experience level the filter waits for a résumé or a value in Settings.
 
 LinkedIn guest searches rotate through the selected country and language

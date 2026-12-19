@@ -139,7 +139,7 @@ def exercise(folder, boards):
         def request(path, body=None):
             conn = http.client.HTTPConnection(addr, timeout=4)
             try:
-                method = "PUT" if path == "/api/search" and body else "POST" if body else "GET"
+                method = "PUT" if body and (path == "/api/search" or path.endswith("/saved")) else "POST" if body else "GET"
                 conn.request(method, path, body, headers)
                 res = conn.getresponse()
                 if path == "/login":
@@ -206,12 +206,21 @@ def exercise(folder, boards):
             assert state["search"] == defaults
             if boot == 1:
                 headers["Content-Type"] = "application/json"
+                shortlist = partial["id"]
+                saved_path = f"/api/candidate/{shortlist}/saved"
+                assert request(saved_path, '{"saved":true}')["saved"]
+                assert request("/api/radar/dismiss", json.dumps([shortlist]))["dismissed"] == 0
                 other = {"countries": ["DE"], "languages": ["Golang"]}
                 assert request("/api/search", json.dumps(other))["search"]["languages"] == ["Go"]
                 assert not request("/api/radar?time=found")["items"]
+                assert request("/api/bootstrap")["saved"][0]["id"] == shortlist
                 request("/api/search", json.dumps(defaults))
                 assert len(request("/api/radar?time=found")["items"]) == expected
             if boot == 2:
+                assert state["saved"][0]["id"] == shortlist and partial["saved"]
+                headers["Content-Type"] = "application/json"
+                assert not request(saved_path, '{"saved":false}')["saved"]
+                assert not request("/api/bootstrap")["saved"]
                 # A résumé change immediately updates visible jobs and scores.
                 headers["Content-Type"] = "multipart/form-data; boundary=radarfixture"
                 text = ("Experience\nBackend Engineer Jan 2021 - Jan 2024\n"
@@ -225,6 +234,12 @@ def exercise(folder, boards):
                 assert "Rust" not in search["profile"]["employment_stack"]
                 assert len(request("/api/radar?time=found")["items"]) == 5
                 headers["Content-Type"] = "application/json"
+                focused = request("/api/radar?time=found&language=C%2B%2B&limit=1")
+                assert focused["all_languages"] == 5
+                assert focused["matching"] == focused["language_counts"]["C++"]
+                assert len(focused["items"]) == 1 and "C++" in focused["items"][0]["tags"]
+                assert focused["items"][0]["verdict"] == "stretch"
+                assert "no experience range" in focused["items"][0]["reason"]
                 request("/api/search", json.dumps(dict(defaults, experience="stated")))
                 stated = request("/api/radar?time=found")["items"]
                 assert len(stated) == 2 and all(r["company"] == "Overflow" for r in stated)

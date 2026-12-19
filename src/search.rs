@@ -40,15 +40,7 @@ impl Search {
             }
         }
         for language in &mut self.languages {
-            let term = language.trim();
-            let term = if term.eq_ignore_ascii_case("Golang") {
-                "Go"
-            } else {
-                term
-            };
-            *language = crate::tags::LANGUAGES
-                .iter()
-                .find(|label| label.eq_ignore_ascii_case(term))
+            *language = crate::tags::language_label(language)
                 .ok_or("Unknown programming language")?
                 .to_string();
         }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { Filters, SortKey } from './types'
 import { emptyFilters } from './types'
+import { toQuery } from './api'
 
 /// Live updates, without a polling loop.
 ///
@@ -41,15 +42,10 @@ export function useEvents(onTick: () => void, debounceMs = 400) {
   }, [debounceMs])
 }
 
-export const VIEWS = ['queue', 'radar', 'search', 'outbox', 'status', 'settings'] as const
+export const VIEWS = ['queue', 'radar', 'saved', 'search', 'outbox', 'status', 'settings'] as const
 export type View = (typeof VIEWS)[number]
 
-/// Which tab is showing, kept in the URL hash.
-///
-/// Not a router dependency: five flat views, no parameters, no nesting. What
-/// the hash buys is that Back works and a tab can be bookmarked or sent to
-/// yourself — which is the actual reason people notice a missing router, not
-/// the routing itself.
+/// Keep the active tab in the URL so bookmarks and browser history work.
 export function useView(): [View, (v: View) => void] {
   const read = (): View => {
     const h = window.location.hash.replace(/^#\/?/, '').split('?')[0]
@@ -86,9 +82,12 @@ export function useFilters(defaultHours: number): [Filters, (f: Filters) => void
     const qs = window.location.hash.split('?')[1] ?? ''
     const p = new URLSearchParams(qs)
     const hours = Number(p.get('hours'))
+    const limit = Number(p.get('limit'))
     return {
+      language: p.get('language') ?? '',
+      limit: Number.isInteger(limit) && limit > 0 && limit <= 1000 ? limit : 200,
       time: p.get('time') === 'found' ? 'found' : 'posted',
-      hours: Number.isFinite(hours) && hours > 0 && hours <= 168 ? hours : defaultHours,
+      hours: Number.isInteger(hours) && hours > 0 && hours <= 168 ? hours : defaultHours,
       q: p.get('q') ?? '',
       source: p.get('source') ?? '',
       status: p.get('status') ?? '',
@@ -107,26 +106,19 @@ export function useFilters(defaultHours: number): [Filters, (f: Filters) => void
 
   const [filters, setFiltersState] = useState<Filters>(read)
 
+  useEffect(() => {
+    const sync = () => {
+      const next = read()
+      setFiltersState((prev) => toQuery(prev) === toQuery(next) ? prev : next)
+    }
+    window.addEventListener('hashchange', sync)
+    return () => window.removeEventListener('hashchange', sync)
+  }, [read])
+
   const setFilters = useCallback((f: Filters) => {
     setFiltersState(f)
-    const p = new URLSearchParams()
-    if (f.time === 'found') p.set('time', f.time)
-    if (f.hours) p.set('hours', String(f.hours))
-    if (f.q) p.set('q', f.q)
-    if (f.source) p.set('source', f.source)
-    if (f.status) p.set('status', f.status)
-    if (f.tier) p.set('tier', f.tier)
-    if (f.min) p.set('min', f.min)
-    if (f.tags.length) p.set('tags', f.tags.join(','))
-    if (f.roles.length) p.set('roles', f.roles.join(','))
-    if (f.levels.length) p.set('levels', f.levels.join(','))
-    if (f.modes.length) p.set('modes', f.modes.join(','))
-    if (f.regions.length) p.set('regions', f.regions.join(','))
-    if (f.verdicts.length) p.set('verdicts', f.verdicts.join(','))
-    if (f.yrsHave) p.set('yrs_have', f.yrsHave)
-    if (f.sort !== 'newest') p.set('sort', f.sort)
     const base = window.location.hash.split('?')[0] || '#/'
-    const qs = p.toString()
+    const qs = toQuery(f)
     // replaceState, not assignment: typing in the search box should not push a
     // history entry per keystroke, or Back becomes useless.
     history.replaceState(null, '', qs ? `${base}?${qs}` : base)

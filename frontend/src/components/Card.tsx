@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Card as CardT } from '../types'
-import { dismissCandidate, getDescription, markApplied, saveDraft, sendCandidate } from '../api'
-import { Breakdown, Button, Dotted, Score, TIER_ACCENT, VerdictBadge, inputClass, rankOf } from '../ui'
+import { dismissCandidate, getDescription, markApplied, saveDraft, sendCandidate, setSaved } from '../api'
+import { Breakdown, Button, Dotted, Score, TIER_ACCENT, VerdictBadge, languageLabel, inputClass, rankOf } from '../ui'
 
 /// What a posting *is*, as a phrase rather than a row of chips.
 ///
@@ -17,25 +17,19 @@ function facts(card: CardT): string | null {
   return bits.length ? bits.join(' · ') : null
 }
 
-/// What the posting insists on, separated from what it would like.
-///
-/// Only present once a model has read the posting — the heuristics cannot tell
-/// "5+ years of Go" from "Kubernetes a plus", and printing a flat list of
-/// technologies as though they were all requirements is how you talk yourself
-/// out of applying to something.
 function Requirements({ card }: { card: CardT }) {
-  if (card.must_have.length === 0 && card.nice_to_have.length === 0) return null
+  if (!card.must_have.length && !card.nice_to_have.length && !card.red_flags.length) return null
   return (
     <dl className="mt-2 space-y-1 text-[11px]">
       {card.must_have.length > 0 && (
         <div className="flex gap-2">
-          <dt className="w-16 shrink-0 uppercase tracking-[0.08em] text-slate-600">needs</dt>
+          <dt className="w-16 shrink-0 uppercase tracking-[0.08em] text-slate-400">needs</dt>
           <dd className="text-slate-300">{card.must_have.join(' · ')}</dd>
         </div>
       )}
       {card.nice_to_have.length > 0 && (
         <div className="flex gap-2">
-          <dt className="w-16 shrink-0 uppercase tracking-[0.08em] text-slate-600">likes</dt>
+          <dt className="w-16 shrink-0 uppercase tracking-[0.08em] text-slate-400">likes</dt>
           <dd className="text-slate-500">{card.nice_to_have.join(' · ')}</dd>
         </div>
       )}
@@ -61,7 +55,7 @@ function stack(card: CardT, max = 4): string | null {
 /// "undeliverable" is the odd one out — nothing was done, three times over.
 /// It is here because a post that cleared the bar and never reached you is the
 /// one thing about this system you would want to know immediately.
-const ACTIONED = ['sent', 'applied', 'dismissed', 'notified', 'expired', 'undeliverable']
+const ACTIONED = ['sent', 'applied', 'dismissed', 'notified', 'undeliverable']
 
 /// The mark on a row that was shown the instant it appeared.
 ///
@@ -158,12 +152,47 @@ function TrackJob({ card, onChanged }: { card: CardT; onChanged: () => void }) {
   )
 }
 
+function SaveButton({ card, onChanged }: { card: CardT; onChanged: () => void }) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const toggle = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      await setSaved(card.id, !card.saved)
+      await onChanged()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Couldn’t save that job.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <>
+      <button aria-label={`Save ${card.title} at ${card.company}`} aria-pressed={card.saved}
+        title={card.saved ? 'Remove from Saved' : 'Save this job'} disabled={busy} onClick={toggle}
+        className={`inline-flex min-h-9 items-center gap-1.5 rounded-lg px-2 text-xs font-medium hover:bg-slate-800 disabled:opacity-60 ${
+          card.saved ? 'text-sky-300' : 'text-slate-300'
+        }`}>
+        <svg aria-hidden viewBox="0 0 20 20" fill={card.saved ? 'currentColor' : 'none'}
+          stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" className="h-4 w-4">
+          <path d="M4.5 3.5a1 1 0 0 1 1-1h9a1 1 0 0 1 1 1v14L10 14l-5.5 3.5z" />
+        </svg>
+        {busy ? 'Saving…' : card.saved ? 'Saved' : 'Save'}
+      </button>
+      {error && <span role="alert" className="basis-full text-xs text-rose-300">{error}</span>}
+    </>
+  )
+}
+
 export function RadarRow({ card, found, onChanged, languages }: {
   card: CardT
   found: boolean
   onChanged: () => void
   languages: string[]
 }) {
+  const [expanded, setExpanded] = useState(false)
+  const handled = ['sent', 'applied', 'dismissed'].includes(card.status)
   const matching = languages.filter((l) => card.tags.includes(l))
   const target = card.apply_target || card.url
   const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
@@ -174,76 +203,91 @@ export function RadarRow({ card, found, onChanged, languages }: {
   const fresh = timed && elapsed >= 0 && elapsed < 3600
   const timestamp = new Date((card.posted_at ?? card.detected_at) * 1000)
   return (
-    <li className="group grid grid-cols-[2px_minmax(0,1fr)_auto] items-start gap-x-2 rounded-md px-2 py-3 hover:bg-slate-900/70 sm:gap-x-4 sm:px-3">
-      <span aria-hidden className={`row-span-2 w-0.5 self-stretch rounded-full ${fresh ? 'bg-emerald-400' : TIER_ACCENT[rankOf(card)] ?? TIER_ACCENT.marginal}`} />
-      <div className="min-w-0 flex-1 break-words">
-        <a href={card.url} target="_blank" rel="noreferrer noopener" className="block">
-          <span className="block text-sm font-medium text-slate-200 group-hover:text-white">
-            {card.title}
-          </span>
-          <span className="mt-0.5 block text-xs leading-5 text-slate-400">
-            {[card.company, card.location, card.source_label].filter(Boolean).join(' · ')}
-          </span>
-          <span className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
-            {matching.map((l) => <span key={l} className="rounded bg-sky-400/10 px-1.5 py-0.5 font-medium text-sky-200">
-              {l === 'Go' ? 'Golang' : l}
-            </span>)}
-            <span>{card.years ?? 'Years not stated'}</span>
-            {card.role && <span>· {card.role}</span>}
-            {card.work_mode && <span>· {card.work_mode}</span>}
-          </span>
-          <span className="mt-1 block text-xs text-slate-400">
-            {found && (
-              <time dateTime={detected.toISOString()} title={detected.toLocaleString()}
-                className={age < 3600 ? 'font-medium text-sky-300' : ''}>
-                Found {foundAge(age)}
-              </time>
-            )}
-            {(!found || card.posted_at !== null) && (
-              <time dateTime={timestamp.toISOString()} title={timed ? timestamp.toLocaleString() : card.age}
-                className={fresh ? 'font-medium text-emerald-300' : ''}>
-                {found && ' · '}{card.age}
-              </time>
-            )}
-            {found && card.posted_at === null && ' · Posting date unknown'}
-          </span>
-        </a>
-      </div>
-      <div className="flex shrink-0 flex-col items-end gap-2">
-        <div className="flex items-center gap-1.5">
-          {card.instant && <InstantDot what={stack(card, 2) ?? 'watched'} />}
-          {card.verdict && <VerdictBadge verdict={card.verdict} title={card.reason ?? undefined} />}
-          <Score value={card.score} tier={rankOf(card)} title={card.reason ?? `${card.tier} match`} />
+    <li className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 transition-colors hover:border-slate-700 sm:px-5 sm:py-4">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 break-words">
+          <h2 className="text-[15px] font-semibold leading-5 text-slate-100 sm:text-base">
+            <a href={card.url} target="_blank" rel="noreferrer noopener" className="hover:text-sky-300 hover:underline">
+              {card.title}
+            </a>
+          </h2>
+          <p className="mt-1 text-[13px] leading-5 text-slate-400">
+            <span className="font-medium text-slate-200">{card.company}</span>
+            {card.location && ` · ${card.location}`}
+          </p>
         </div>
-        {ACTIONED.includes(card.status) && <span className="text-xs font-medium capitalize text-slate-300">{card.status}</span>}
-        {canApply && !['sent', 'applied'].includes(card.status) && (
+        <div className="flex shrink-0 flex-col items-end gap-1.5 sm:flex-row-reverse sm:items-center sm:gap-3">
+          <div className="flex items-center gap-1 text-xs tabular-nums text-slate-400">
+            <span className="sr-only">Match score</span>
+            <Score value={card.score} tier={rankOf(card)} title={card.reason ?? `${card.tier} match`} />/100
+          </div>
+          {card.verdict && <VerdictBadge verdict={card.verdict} title={card.reason ?? undefined} />}
+        </div>
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
+        {matching.map((l) => (
+          <span key={l} className="rounded bg-sky-400/10 px-2 py-1 font-medium text-sky-200">{languageLabel(l)}</span>
+        ))}
+        <span className="rounded bg-slate-800/80 px-2 py-1">{card.years ?? 'Years not stated'}</span>
+        {card.role && <span className="capitalize">{card.role}</span>}
+        {card.work_mode && <span className="capitalize">· {card.work_mode}</span>}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-x-1.5 text-xs leading-5 text-slate-400">
+        {card.instant && <InstantDot what={stack(card, 2) ?? 'watched'} />}
+        {(found || card.posted_at === null) && (
+          <time dateTime={detected.toISOString()} title={detected.toLocaleString()}
+            className={age < 3600 ? 'font-medium text-sky-300' : ''}>
+            Found {foundAge(age)}
+          </time>
+        )}
+        {card.posted_at !== null ? (
+          <time dateTime={timestamp.toISOString()} title={timed ? timestamp.toLocaleString() : card.age}
+            className={fresh ? 'font-semibold text-emerald-300' : ''}>
+            {found && '· '}{card.age}
+          </time>
+        ) : <span>· Posting date unknown</span>}
+        <span>· <span className="capitalize">{card.source_label}</span></span>
+        {ACTIONED.includes(card.status) && (
+          <span className="font-medium capitalize text-slate-200">· {card.status === 'undeliverable' ? 'Alert failed' : card.status}</span>
+        )}
+      </div>
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        <button onClick={() => setExpanded(!expanded)} aria-expanded={expanded} aria-controls={`details-${card.id}`}
+          className="mr-auto flex min-h-9 items-center gap-1.5 text-xs font-medium text-sky-300 hover:underline">
+          Job details
+          <svg aria-hidden viewBox="0 0 16 16" className={`h-4 w-4 ${expanded ? 'rotate-180' : ''}`}
+            stroke="currentColor" strokeWidth="1.5" fill="none"><path d="m4 6 4 4 4-4" /></svg>
+        </button>
+        {!handled && <SaveButton card={card} onChanged={onChanged} />}
+        {canApply && !handled && (
           <a href={target} target="_blank" rel="noreferrer noopener"
             aria-label={`Apply for ${card.title} at ${card.company}`}
-            className="rounded-md bg-sky-400/10 px-3 py-2 text-xs font-semibold text-sky-300 ring-1 ring-inset ring-sky-400/25 hover:bg-sky-400/20">
+            className="inline-flex min-h-9 items-center rounded-lg bg-sky-400 px-4 text-xs font-semibold text-slate-950 hover:bg-sky-300">
             Apply ↗
           </a>
         )}
       </div>
-      <details className="col-span-2 col-start-2 min-w-0 break-words text-xs leading-5 text-slate-400">
-        <summary className="w-fit cursor-pointer py-1 text-sky-300 hover:underline">Job details</summary>
-        <TrackJob card={card} onChanged={onChanged} />
-        <Dotted className="mt-2 text-slate-300" parts={[facts(card), stack(card, 12)]} />
-        {card.dimensions.length > 0 && (
-          <div className="my-2 space-y-2 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800">
-            <p className="font-medium text-slate-200">Résumé match · {Math.round(card.score)}/100</p>
-            {card.reason && <p>{card.reason}</p>}
-            {card.why && <p><span className="text-emerald-300">Matched</span> · {card.why}</p>}
-            {card.missing.length > 0 && (
-              <p><span className="text-amber-300">Gaps</span> · {card.missing.join(', ')}</p>
-            )}
-            <Breakdown dimensions={card.dimensions} />
-            <p className="text-[11px]">Role and technology fit affect the total. Unverified experience requirements and title-only listings cap the score at 71.</p>
-          </div>
-        )}
-        {card.dimensions.length === 0 && card.reason && <p>{card.reason}</p>}
-        <Requirements card={card} />
-        <Description key={card.excerpt} card={card} />
-      </details>
+      <div id={`details-${card.id}`} hidden={!expanded} className="mt-3 min-w-0 break-words border-t border-slate-800 pt-1 text-[13px] leading-5 text-slate-400">
+        {expanded && <>
+          <TrackJob card={card} onChanged={onChanged} />
+          <Dotted className="mt-2 text-slate-300" parts={[facts(card), stack(card, 12)]} />
+          {card.dimensions.length > 0 && (
+            <div className="my-2 space-y-2 rounded-lg bg-slate-950/70 p-3 ring-1 ring-slate-800">
+              <p className="font-medium text-slate-200">Résumé match · {Math.round(card.score)}/100</p>
+              {card.reason && <p>{card.reason}</p>}
+              {card.why && <p><span className="text-emerald-300">Matched</span> · {card.why}</p>}
+              {card.missing.length > 0 && (
+                <p><span className="text-amber-300">Gaps</span> · {card.missing.join(', ')}</p>
+              )}
+              <Breakdown dimensions={card.dimensions} />
+              <p className="text-[11px]">Role and technology fit affect the total. Unverified experience requirements and title-only listings cap the score at 71.</p>
+            </div>
+          )}
+          {card.dimensions.length === 0 && card.reason && <p>{card.reason}</p>}
+          <Requirements card={card} />
+          <Description key={card.excerpt} card={card} />
+        </>}
+      </div>
     </li>
   )
 }
@@ -315,7 +359,7 @@ export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }
             parts={[card.company, card.location, facts(card), card.source_label, card.age]}
           />
           {stack(card, 8) && (
-            <p className="mt-1 truncate font-mono text-[11px] text-slate-600">{stack(card, 8)}</p>
+            <p className="mt-1 truncate font-mono text-[11px] text-slate-400">{stack(card, 8)}</p>
           )}
           {/* The assessment's own sentence. It replaces the old "matched on
               go, kafka, systems", which read as evidence but was true of every
@@ -396,7 +440,7 @@ export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }
           <Breakdown dimensions={card.dimensions} />
           {card.missing.length > 0 && (
             <p className="text-xs leading-relaxed text-slate-500">
-              <span className="text-slate-600">Missing:</span> {card.missing.join(', ')}
+              <span className="text-slate-400">Missing:</span> {card.missing.join(', ')}
             </p>
           )}
         </div>
@@ -445,7 +489,7 @@ export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }
                 Save draft
               </Button>
             )}
-            {dirty && <span className="text-xs text-slate-600">unsaved changes</span>}
+            {dirty && <span className="text-xs text-slate-400">unsaved changes</span>}
           </div>
         </div>
       )}

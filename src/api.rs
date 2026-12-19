@@ -23,7 +23,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
     response::IntoResponse,
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use serde::{Deserialize, Serialize};
@@ -39,6 +39,7 @@ pub fn routes() -> Router<AppState> {
         .route("/api/search", get(get_search).put(put_search))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/candidate/:id/description", get(description))
+        .route("/api/candidate/:id/saved", put(save_job))
         .route("/api/candidate/:id/send", post(send))
         .route("/api/candidate/:id/dismiss", post(dismiss))
         .route("/api/radar/dismiss", post(dismiss_visible))
@@ -165,6 +166,7 @@ pub struct CardDto {
     /// moment it was found.
     pub instant: bool,
     pub status: String,
+    pub saved: bool,
     pub posted_at: Option<i64>,
     pub detected_at: i64,
     /// "3m ago". Server-computed because it depends on server time, and a
@@ -233,6 +235,7 @@ impl CardDto {
             priority: round1(c.live_priority()),
             tier: c.tier.clone(),
             instant: c.instant,
+            saved: c.saved_at.is_some(),
             summary: c.summary.clone(),
             must_have: c
                 .must_have
@@ -373,6 +376,9 @@ pub struct Facet {
 #[derive(Serialize, Debug)]
 pub struct RadarPage {
     pub items: Vec<CardDto>,
+    pub language_counts: HashMap<String, usize>,
+    pub all_languages: usize,
+    pub matching: usize,
     pub window_hours: i64,
     /// Rows in the window before filtering — the denominator for "12 of 340".
     pub total_in_window: i64,
@@ -496,6 +502,7 @@ pub struct SettingsDto {
 #[derive(Serialize, Debug)]
 pub struct Bootstrap {
     pub search: crate::search::Search,
+    pub saved: Vec<CardDto>,
     pub profile_years: Option<i64>,
     pub status: StatusDto,
     pub queue: Vec<CardDto>,
@@ -525,6 +532,12 @@ async fn bootstrap(
     let window = radar_window(&q, &live);
     Ok(Json(Bootstrap {
         search: live.search.clone(),
+        saved: db::saved(&st.pool)
+            .await
+            .map_err(radar_error)?
+            .iter()
+            .map(CardDto::from)
+            .collect(),
         profile_years: st.profile().await.years,
         status: status_dto(&st, window).await,
         queue: db::active(&st.pool)
@@ -729,6 +742,32 @@ async fn dismiss(State(st): State<AppState>, Path(id): Path<i64>) -> impl IntoRe
     set_status(&st, id, "dismissed").await
 }
 
+#[derive(Deserialize)]
+struct SaveJob {
+    saved: bool,
+}
+
+async fn save_job(
+    State(st): State<AppState>,
+    Path(id): Path<i64>,
+    Json(update): Json<SaveJob>,
+) -> impl IntoResponse {
+    match db::set_saved(&st.pool, id, update.saved).await {
+        Ok(true) => {
+            st.notify_ui();
+            Json(serde_json::json!({"id": id, "saved": update.saved})).into_response()
+        }
+        Ok(false) => (
+            StatusCode::CONFLICT,
+            Json(
+                serde_json::json!({"error":"This job has already been handled or is unavailable."}),
+            ),
+        )
+            .into_response(),
+        Err(e) => radar_error(e).into_response(),
+    }
+}
+
 async fn description(State(st): State<AppState>, Path(id): Path<i64>) -> impl IntoResponse {
     match db::get(&st.pool, id).await {
         Ok(Some(c)) => Json(serde_json::json!({"body": c.body})).into_response(),
@@ -812,11 +851,11 @@ fn window_hours(q: &HashMap<String, String>, live: &Settings) -> i64 {
         .min(24 * crate::config::MAX_JOB_DAYS)
 }
 
-fn radar_limit(q: &HashMap<String, String>) -> i64 {
+fn radar_limit(q: &HashMap<String, String>) -> usize {
     q.get("limit")
         .and_then(|l| l.trim().parse::<i64>().ok())
         .unwrap_or(200)
-        .clamp(1, 1000)
+        .clamp(1, 1000) as usize
 }
 
 fn radar_window(q: &HashMap<String, String>, live: &Settings) -> db::RadarWindow {
@@ -840,6 +879,9 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
     let num = |k: &str| get(k).parse::<i64>().ok().filter(|n| (0..=40).contains(n));
 
     db::RadarFilter {
+        language: crate::tags::language_label(&get("language"))
+            .unwrap_or_default()
+            .to_owned(),
         q: get("q"),
         source: get("source"),
         status: get("status"),
@@ -877,22 +919,20 @@ async fn radar_page(
     let filter = filter_from(q);
     let limit = radar_limit(q);
 
-    let items = db::recent_filtered(&st.pool, window, &filter, limit).await?;
-    let (sources, statuses) = db::radar_facets(&st.pool, window).await?;
-    let tags = db::tag_facets(&st.pool, window).await?;
-    let total_in_window = db::recent_count(&st.pool, window).await?;
+    let results = db::radar_matches(&st.pool, window, &filter, limit).await?;
+    let mut gaps = counted_facets(results.gaps);
+    gaps.truncate(8);
 
     Ok(RadarPage {
-        items: items.iter().map(CardDto::from).collect(),
+        items: results.items.iter().map(CardDto::from).collect(),
+        language_counts: results.language_counts,
+        all_languages: results.all_languages,
+        matching: results.matching,
         sort: filter.sort.as_str().to_string(),
         window_hours: window.hours,
-        total_in_window,
-        // radar_facets returns the distinct values present in the window, with
-        // no counts — a count per source would be another scan per facet, and
-        // the source and status chips are a short fixed list the user already
-        // knows. The tag chips DO carry counts, because there are dozens of
-        // them and "which of these is worth clicking" is the actual question.
-        sources: sources
+        total_in_window: results.total_in_window,
+        sources: results
+            .sources
             .into_iter()
             .map(|v| Facet {
                 label: crate::web::source_label(&v).to_string(),
@@ -900,7 +940,8 @@ async fn radar_page(
                 count: None,
             })
             .collect(),
-        statuses: statuses
+        statuses: results
+            .statuses
             .into_iter()
             .map(|v| Facet {
                 label: v.clone(),
@@ -908,28 +949,13 @@ async fn radar_page(
                 count: None,
             })
             .collect(),
-        tags: tags
-            .into_iter()
-            .map(|(v, count)| Facet {
-                label: v.clone(),
-                value: v,
-                count: Some(count),
-            })
-            .collect(),
-        roles: fact_facets(st, "role", window).await?,
-        levels: fact_facets(st, "level", window).await?,
-        work_modes: fact_facets(st, "work_mode", window).await?,
-        regions: fact_facets(st, "region", window).await?,
-        verdicts: fact_facets(st, "verdict", window).await?,
-        gaps: db::common_gaps(&st.pool, window, 8)
-            .await?
-            .into_iter()
-            .map(|(v, count)| Facet {
-                label: v.clone(),
-                value: v,
-                count: Some(count),
-            })
-            .collect(),
+        tags: counted_facets(results.tags),
+        roles: counted_facets(results.roles),
+        levels: counted_facets(results.levels),
+        work_modes: counted_facets(results.work_modes),
+        regions: counted_facets(results.regions),
+        verdicts: counted_facets(results.verdicts),
+        gaps,
         // Only meaningful when something is actually going to read them. With
         // no model configured these rows stay NULL forever, and a caption
         // promising they'll sharpen would be a lie that never resolves.
@@ -941,20 +967,17 @@ async fn radar_page(
     })
 }
 
-async fn fact_facets(
-    st: &AppState,
-    column: &str,
-    window: db::RadarWindow,
-) -> anyhow::Result<Vec<Facet>> {
-    Ok(db::fact_facets(&st.pool, column, window)
-        .await?
+fn counted_facets(counts: HashMap<String, i64>) -> Vec<Facet> {
+    let mut facets: Vec<_> = counts
         .into_iter()
         .map(|(v, count)| Facet {
             label: v.clone(),
             value: v,
             count: Some(count),
         })
-        .collect())
+        .collect();
+    facets.sort_by(|a, b| b.count.cmp(&a.count).then(a.value.cmp(&b.value)));
+    facets
 }
 
 async fn outbox_page(st: &AppState, live: &Settings) -> OutboxPage {
@@ -1090,6 +1113,7 @@ mod tests {
             priority: 78.349,
             tier: "strong".into(),
             instant: false,
+            saved_at: None,
             must_have: None,
             nice_to_have: None,
             responsibilities: None,

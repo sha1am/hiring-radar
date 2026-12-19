@@ -16,79 +16,54 @@ const LEVEL_DOT: Record<string, string> = {
   error: 'bg-rose-400',
 }
 
-/// One tab per thing you do.
-///
-/// Triaging what's waiting, scanning everything crawled, and working through
-/// drafts are separate sittings; stacking them on one page meant the list you
-/// wanted was always below two you didn't.
-///
-/// Sticky, because the radar is a long list and losing the tabs the moment you
-/// scroll is how a dashboard starts feeling like a document.
-function Nav({
-  view,
-  go,
-  counts,
-  level,
-}: {
+function Nav({ view, go, counts, level }: {
   view: View
   go: (v: View) => void
   counts: Partial<Record<View, number>>
   level: string
 }) {
-  const TABS: [View, string][] = [
-    ['radar', 'Radar'],
-    ['search', 'Search'],
-    ['queue', 'Queue'],
-    ['outbox', 'Outbox'],
-    ['status', 'Status'],
-    ['settings', 'Settings'],
+  const tabs: [View, string][] = [
+    ['radar', 'Radar'], ['saved', 'Saved'], ['search', 'Search'], ['queue', 'Queue'], ['outbox', 'Outbox'],
   ]
-
   return (
-    <header className="sticky top-0 z-10 mb-6 border-b border-slate-800/80 bg-slate-950/85 backdrop-blur">
+    <header className="sticky top-0 z-10 mb-4 border-b border-slate-800 bg-slate-950/95 backdrop-blur">
       <div className="mx-auto max-w-4xl px-4">
-        <div className="flex items-center gap-2 pt-4">
-          <span aria-hidden className="text-base">
-            📡
-          </span>
-          <span className="text-sm font-semibold tracking-tight text-slate-100">Hiring Radar</span>
-          <form method="post" action="/logout" className="ml-auto">
-            <button type="submit" className="rounded px-2 py-1 text-xs text-slate-400 hover:bg-slate-800 hover:text-white">
-              Sign out
-            </button>
+        <div className="flex items-center gap-3 py-2 text-xs text-slate-400">
+          <button onClick={() => go('radar')} className="mr-auto flex items-center gap-2 font-semibold tracking-tight text-slate-100 sm:text-sm">
+            <svg aria-hidden viewBox="0 0 24 24" className="h-6 w-6 text-sky-400" fill="none" stroke="currentColor" strokeWidth="1.6">
+              <circle cx="12" cy="12" r="10" opacity=".55" />
+              <circle cx="12" cy="12" r="6" opacity=".7" />
+              <path d="M12 12L20 4" strokeLinecap="round" />
+              <circle cx="12" cy="12" r="1.4" fill="currentColor" />
+              <circle cx="6.5" cy="14" r="1.2" fill="currentColor" className="text-emerald-300" />
+            </svg>
+            Hiring Radar
+          </button>
+          <button onClick={() => go('status')} aria-current={view === 'status' ? 'page' : undefined}
+            className="flex items-center gap-1.5 py-2 hover:text-white aria-[current=page]:text-sky-300">
+            <span className={`h-1.5 w-1.5 rounded-full ${LEVEL_DOT[level] ?? 'bg-slate-600'}`} />
+            Status
+          </button>
+          <button onClick={() => go('settings')} aria-current={view === 'settings' ? 'page' : undefined}
+            className="py-2 hover:text-white aria-[current=page]:text-sky-300">Settings</button>
+          <form method="post" action="/logout">
+            <button type="submit" className="py-2 hover:text-white">Sign out</button>
           </form>
         </div>
-
-        <nav className="flex flex-wrap items-center gap-0.5">
-          {TABS.map(([v, label]) => {
-            const n = counts[v]
-            const active = view === v
-            return (
-              <button
-                key={v}
-                onClick={() => go(v)}
-                aria-current={active ? 'page' : undefined}
-                className={`relative flex items-center gap-1 whitespace-nowrap px-1.5 py-2.5 sm:gap-1.5 sm:px-3 text-[11px] sm:text-xs transition-colors ${
-                  active ? 'text-slate-100' : 'text-slate-500 hover:text-slate-300'
-                }`}
-              >
-                {/* The status tab carries the severity dot, so a failing source
-                    is visible from any tab without opening this one. */}
-                {v === 'status' && (
-                  <span
-                    className={`h-1.5 w-1.5 rounded-full ${LEVEL_DOT[level] ?? 'bg-slate-600'}`}
-                  />
-                )}
-                {label}
-                {n ? (
-                  <span className="rounded-full bg-slate-800 px-1.5 text-[10px] tabular-nums text-slate-300">
-                    {n}
-                  </span>
-                ) : null}
-                {active && <span aria-hidden className="absolute inset-x-2 bottom-0 h-px bg-slate-100" />}
-              </button>
-            )
-          })}
+        <nav aria-label="Jobs" className="flex justify-between gap-1 sm:justify-start sm:gap-6">
+          {tabs.map(([v, label]) => (
+            <button key={v} onClick={() => go(v)} aria-current={view === v ? 'page' : undefined}
+              className={`flex items-center justify-center gap-1 border-b-2 py-2.5 text-xs font-medium transition-colors sm:gap-2 sm:text-sm ${
+                view === v ? 'border-sky-400 text-sky-200' : 'border-transparent text-slate-400 hover:text-slate-200'
+              }`}>
+              {label}
+              {!!counts[v] && (
+                <span className={`rounded-full bg-slate-800 px-1.5 text-[11px] tabular-nums text-slate-200 ${v === 'saved' ? '' : 'hidden sm:inline'}`}>
+                  {counts[v]}
+                </span>
+              )}
+            </button>
+          ))}
         </nav>
       </div>
     </header>
@@ -145,22 +120,57 @@ function QueueView({ queue, reload }: { queue: CardT[]; reload: () => void }) {
   )
 }
 
+function SavedView({ saved, languages, onChanged, go }: {
+  saved: CardT[]
+  languages: string[]
+  onChanged: () => void
+  go: (v: View) => void
+}) {
+  return (
+    <section className="space-y-4">
+      <div>
+        <h1 className="text-lg font-semibold tracking-tight text-slate-100">Saved jobs</h1>
+        <p className="mt-1 text-sm leading-5 text-slate-400">
+          Your picks across searches, newest saves first. Jobs leave this list when you mark them as applied,
+          dismiss them or they reach seven days old.
+        </p>
+      </div>
+      {saved.length ? (
+        <ul className="space-y-3">
+          {saved.map((c) => (
+            <RadarRow key={c.id} card={c} languages={languages} found={false} onChanged={onChanged} />
+          ))}
+        </ul>
+      ) : (
+        <Empty title="No saved jobs yet">
+          Select Save on a match to keep it here.{' '}
+          <button className="text-sky-300 hover:underline" onClick={() => go('radar')}>Browse Radar →</button>
+        </Empty>
+      )}
+    </section>
+  )
+}
+
 function RadarView({
   search,
   years,
   editSearch,
+  openStatus,
   radar,
   status,
   filters,
+  updating,
   setFilters,
   onChanged,
 }: {
   search: Bootstrap['search']
   years: number | null
   editSearch: () => void
+  openStatus: () => void
   radar: RadarPage
   status: Status
   filters: ReturnType<typeof useFilters>[0]
+  updating: boolean
   setFilters: ReturnType<typeof useFilters>[1]
   onChanged: () => void
 }) {
@@ -172,15 +182,15 @@ function RadarView({
     : name === 'linkedin_voyager' ? 'LinkedIn Posts' : name[0].toUpperCase() + name.slice(1)
 
   return (
-    <section className="space-y-4">
+    <section className="space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
         <h1 className="text-lg font-semibold tracking-tight text-slate-100">Job radar</h1>
         {boards.length > 0 && (
-          <a href="#/status" className="flex items-center gap-2 text-xs text-slate-400 hover:text-sky-300">
+          <button onClick={openStatus} className="flex items-center gap-2 text-xs text-slate-400 hover:text-sky-300">
             <span className={`h-1.5 w-1.5 rounded-full ${scanning.length ? 'animate-pulse bg-sky-400' : last ? 'bg-emerald-400' : 'bg-amber-400'}`} />
             {scanning.length ? `Checking ${scanning.map((s) => label(s.name)).join(', ')}…`
               : last ? `Latest scan at ${clock(last)}` : 'Waiting for a board scan'}
-          </a>
+          </button>
         )}
       </div>
       <button onClick={editSearch} className="flex max-w-full items-center gap-2 text-left text-xs text-slate-300 hover:text-sky-200">
@@ -188,12 +198,16 @@ function RadarView({
         <span className="shrink-0 text-sky-300">Edit search →</span>
       </button>
       {boards.filter((s) => s.rate_limited).map((s) => (
-        <a key={s.name} href="#/status" className="block text-xs text-amber-300/90 hover:underline">
+        <button key={s.name} onClick={openStatus} className="block text-xs text-amber-300/90 hover:underline">
           {label(s.name)} rate limited · {s.next_run ? `Retry at ${clock(s.next_run)}` : 'Waiting to retry'}
-        </a>
+        </button>
       ))}
       <FilterBar
         filters={filters}
+        updating={updating}
+        languages={search.languages}
+        counts={radar.language_counts}
+        allLanguages={radar.all_languages}
         setFilters={setFilters}
         sources={radar.sources}
         statuses={radar.statuses}
@@ -204,8 +218,8 @@ function RadarView({
         workModes={radar.work_modes}
         tags={radar.tags}
         shown={radar.items.length}
-        total={radar.total_in_window}
-        dismissible={radar.items.filter((c) => !['applied', 'sent', 'dismissed'].includes(c.status)).map((c) => c.id)}
+        total={radar.matching}
+        dismissible={radar.items.filter((c) => !c.saved && !['applied', 'sent', 'dismissed'].includes(c.status)).map((c) => c.id)}
         onDismissAll={async (ids) => {
           const r = await dismissVisible(ids)
           onChanged()
@@ -213,58 +227,42 @@ function RadarView({
         }}
       />
 
-      {filters.time === 'found' ? (
-        <p className="text-xs leading-5 text-slate-400">
-          First seen by Hiring Radar in this window. Jobs may have been posted earlier.
-        </p>
-      ) : filters.hours === 1 && (
-        <p className="text-xs leading-5 text-slate-400">
-          Only jobs with a source timestamp in the last hour.{' '}
-          <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, time: 'found' })}>
-            See jobs found in the last hour
-          </button>
-        </p>
-      )}
-      {radar.items.length === 0 ? (
-        <Empty title={`No matches in the last ${filters.hours}h.`}>
-          {filters.hours < 24 ? (
-            <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: 24 })}>
-              See the last 24 hours
+      {updating ? <Skeleton rows={3} /> : radar.items.length === 0 ? (
+        <Empty title={`No matches in the last ${filters.hours === 168 ? '7 days' : filters.hours === 72 ? '3 days' : filters.hours + 'h'}.`}>
+          {filters.time === 'posted' && filters.hours === 1 && (
+            <button className="block w-full pb-2 text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, time: 'found' })}>
+              Include jobs first found in the last hour
             </button>
-          ) : filters.hours < 168 ? (
-            <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: 168 })}>
-              See the last 7 days
+          )}
+          {filters.hours < 168 ? (
+            <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: filters.hours < 24 ? 24 : 168 })}>
+              See the last {filters.hours < 24 ? '24 hours' : '7 days'}
             </button>
           ) : <button className="text-sky-300 hover:underline" onClick={editSearch}>Review search preferences</button>}
-          {/* The region filter sits downstream of scoring, and scoring is where
-              a location outside your profile quietly loses ten points and falls
-              under the floor. Somewhere you never listed looks like somewhere
-              nobody is hiring — worth saying at the moment it bites. */}
-          {filters.regions.length > 0 && (
-            <>
-              {' '}
-              Looking outside the places in your profile? Jobs elsewhere lose the location bonus and
-              often fall under the score floor — add those places, or set location to “off”, in{' '}
-              <a href="#/settings" className="underline hover:text-slate-400">
-                settings
-              </a>
-              .
-            </>
-          )}
         </Empty>
       ) : (
-        <ul className="-mx-3 divide-y divide-slate-900/70">
-          {radar.items.map((c) => (
-            <RadarRow key={c.id} card={c} languages={search.languages} found={filters.time === 'found'} onChanged={onChanged} />
-          ))}
-        </ul>
+        <>
+          <ul className="space-y-3">
+            {radar.items.map((c) => (
+              <RadarRow key={c.id} card={c} languages={search.languages} found={filters.time === 'found'} onChanged={onChanged} />
+            ))}
+          </ul>
+          {radar.items.length < radar.matching && (
+            filters.limit < 1000 ?
+              <button className="w-full rounded-lg border border-slate-700 py-3 text-sm text-sky-300 hover:bg-slate-900"
+                onClick={() => setFilters({ ...filters, limit: Math.min(1000, filters.limit + 200) })}>
+                Show more jobs
+              </button>
+              : <p className="text-center text-sm text-slate-400">Narrow the search to see matches beyond the first 1,000.</p>
+          )}
+        </>
       )}
 
       {/* The one output an ATS never gives a candidate. Every assessment
           records what a posting wanted that you don't have; across a few
           hundred of them that stops being "you were rejected" and becomes
           "this is the thing that keeps rejecting you". */}
-      {radar.gaps.length > 0 && (
+      {!updating && radar.gaps.length > 0 && (
         <div className="rounded-lg bg-slate-900/30 p-3 ring-1 ring-slate-800/60">
           <p className="mb-2 text-[11px] font-medium uppercase tracking-[0.08em] text-slate-500">
             What this board keeps asking for
@@ -291,12 +289,12 @@ function RadarView({
                   }`}
                 >
                   {g.label}
-                  <span className={`ml-1 ${on ? 'text-slate-500' : 'text-slate-600'}`}>{g.count}</span>
+                  <span className={`ml-1 ${on ? 'text-slate-500' : 'text-slate-400'}`}>{g.count}</span>
                 </button>
               )
             })}
           </div>
-          <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+          <p className="mt-2 text-[11px] leading-relaxed text-slate-400">
             Counted across postings you haven’t acted on yet. Click one to see who wants it.
           </p>
         </div>
@@ -304,8 +302,8 @@ function RadarView({
 
       {/* The facts sharpen as the model works through the backlog, so a board
           that quietly changes under you says why. */}
-      {radar.pending_enrichment > 0 && (
-        <p className="text-center text-xs text-slate-600">
+      {!updating && radar.pending_enrichment > 0 && (
+        <p className="text-center text-xs text-slate-400">
           {radar.pending_enrichment} posting{radar.pending_enrichment === 1 ? '' : 's'} still being
           read — role, level and years will sharpen as that finishes.
         </p>
@@ -360,6 +358,7 @@ export default function App() {
   const [view, go] = useView()
   // Open on the past day unless a bookmarked URL specifies a window.
   const [filters, setFilters] = useFilters(24)
+  const [loadedFilters, setLoadedFilters] = useState<typeof filters | null>(null)
   const [data, setData] = useState<Bootstrap | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [stale, setStale] = useState(false)
@@ -392,6 +391,7 @@ export default function App() {
           loadedWindow.current = key
           setData(snapshot)
         }
+        setLoadedFilters(filters)
         setError(null)
         setStale(false)
         filterChange = false
@@ -409,6 +409,17 @@ export default function App() {
     void reload(true)
     return () => pending.current?.abort()
   }, [reload])
+
+  useEffect(() => {
+    window.scrollTo(0, 0)
+  }, [view])
+
+  // Settings edits (including résumé changes) can re-score the entire board.
+  const previousView = useRef(view)
+  useEffect(() => {
+    if (previousView.current === 'settings' && view !== 'settings') void reload()
+    previousView.current = view
+  }, [view, reload])
 
   // A background tab can miss events. Refresh as soon as it becomes visible.
   useEffect(() => {
@@ -437,7 +448,7 @@ export default function App() {
     return shell(
       error ? (
         <Empty title="Can’t reach the radar.">
-          {error}. The page recovers on its own once the server answers.
+          {error}. <button className="text-sky-300 hover:underline" onClick={() => void reload()}>Try again</button>
         </Empty>
       ) : (
         <Skeleton rows={6} />
@@ -446,8 +457,13 @@ export default function App() {
   }
 
   const body =
-    view === 'search' ? (
-      <SearchPanel onSaved={async () => { await reload() }} go={go} />
+    view === 'saved' ? (
+      <SavedView saved={data.saved} languages={data.search.languages} onChanged={reload} go={go} />
+    ) : view === 'search' ? (
+      <SearchPanel onSaved={async () => {
+        await reload()
+        if (filters.language) setFilters({ ...filters, language: '' })
+      }} go={go} />
     ) : view === 'settings' ? (
       <SettingsPanel />
     ) : view === 'status' ? (
@@ -461,9 +477,11 @@ export default function App() {
         search={data.search}
         years={data.profile_years}
         editSearch={() => go('search')}
+        openStatus={() => go('status')}
         radar={data.radar}
         status={data.status}
         filters={filters}
+        updating={loadedFilters !== filters}
         setFilters={setFilters}
         onChanged={reload}
       />
@@ -473,7 +491,7 @@ export default function App() {
     <>
       {stale && (
         <p className="mb-5 rounded-lg bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 ring-1 ring-rose-500/20">
-          Can’t reach the radar ({error}) — showing the last data received.
+          Can’t refresh Radar ({error}). <button onClick={() => void reload()} className="underline">Try again</button>
         </p>
       )}
       {view !== 'status' && view !== 'search' && view !== 'settings' && !(view === 'radar' && data.status.level === 'info') && (
@@ -482,6 +500,6 @@ export default function App() {
       {body}
     </>,
     data.status.level,
-    { queue: data.queue.length, outbox: data.status.outbox_count },
+    { saved: data.saved.length, queue: data.queue.length, outbox: data.status.outbox_count },
   )
 }

@@ -24,6 +24,7 @@ export interface Dimension {
 }
 
 export interface Card {
+  saved: boolean
   id: number
   title: string
   company: string
@@ -92,6 +93,9 @@ export interface Facet {
 }
 
 export interface RadarPage {
+  language_counts: Record<string, number>
+  all_languages: number
+  matching: number
   items: Card[]
   window_hours: number
   total_in_window: number
@@ -178,6 +182,7 @@ export interface SearchOptions {
 }
 
 export interface Bootstrap {
+  saved: Card[]
   profile_years: number | null
   search: Search
   status: Status
@@ -266,6 +271,8 @@ export interface Settings {
 
 /** What the radar list is filtered by. Mirrored into the URL hash. */
 export interface Filters {
+  language: string
+  limit: number
   time: 'posted' | 'found'
   hours: number
   q: string
@@ -286,6 +293,8 @@ export interface Filters {
 
 export const emptyFilters = (hours: number): Filters => ({
   hours,
+  language: '',
+  limit: 200,
   time: 'posted',
   q: '',
   source: '',

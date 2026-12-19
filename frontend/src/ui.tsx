@@ -8,6 +8,8 @@
 import type { ReactNode } from 'react'
 import type { Dimension } from './types'
 
+export const languageLabel = (name: string) => name === 'Go' ? 'Golang' : name
+
 /// Rank colour.
 ///
 /// Amber for the best rather than rose: rose reads as an error, and this is the
@@ -39,7 +41,7 @@ export const TIER_TEXT: Record<string, string> = {
   apply: 'text-amber-300',
   stretch: 'text-sky-300',
   reach: 'text-slate-500',
-  skip: 'text-slate-600',
+  skip: 'text-slate-400',
   exceptional: 'text-amber-300',
   strong: 'text-sky-300',
   marginal: 'text-slate-500',
@@ -55,7 +57,7 @@ export const VERDICT_STYLE: Record<string, string> = {
   apply: 'bg-amber-400/15 text-amber-300 ring-amber-400/30',
   stretch: 'bg-sky-400/15 text-sky-300 ring-sky-400/30',
   reach: 'bg-slate-700/40 text-slate-400 ring-slate-600/40',
-  skip: 'bg-slate-800/40 text-slate-600 ring-slate-700/40',
+  skip: 'bg-slate-800/40 text-slate-400 ring-slate-700/40',
 }
 
 export function VerdictBadge({ verdict, title }: { verdict: string; title?: string }) {
@@ -66,7 +68,7 @@ export function VerdictBadge({ verdict, title }: { verdict: string; title?: stri
         VERDICT_STYLE[verdict] ?? VERDICT_STYLE.reach
       }`}
     >
-      {verdict}
+      {verdict === 'apply' ? 'Strong fit' : verdict}
     </span>
   )
 }
@@ -83,7 +85,7 @@ export function Breakdown({ dimensions }: { dimensions: Dimension[] }) {
     <dl className="space-y-1.5">
       {dimensions.map((d) => (
         <div key={d.name} className="grid grid-cols-[4.5rem_1fr] items-center gap-x-2 sm:grid-cols-[4.5rem_3rem_1fr]">
-          <dt className="text-[10px] uppercase tracking-[0.08em] text-slate-600">{d.name}</dt>
+          <dt className="text-[10px] uppercase tracking-[0.08em] text-slate-400">{d.name}</dt>
           <dd aria-hidden className="h-1 overflow-hidden rounded-full bg-slate-800">
             {/* Weight is width, fit is fill: a dimension worth 35 points reads
                 as wider than one worth 10, so the picture matches the maths. */}
@@ -211,10 +213,10 @@ export function Segmented<T extends string | number>({
           onClick={() => onChange(v)}
           title={title}
           aria-pressed={value === v}
-          className={`rounded px-2 py-1 text-xs transition-colors ${
+          className={`min-h-8 rounded px-2 text-xs transition-colors ${
             value === v
               ? 'bg-slate-700/80 text-slate-100'
-              : 'text-slate-500 hover:text-slate-200'
+              : 'text-slate-400 hover:text-slate-200'
           }`}
         >
           {label}
@@ -226,14 +228,14 @@ export function Segmented<T extends string | number>({
 
 export const inputClass =
   'rounded-md border border-slate-800 bg-slate-900/70 px-2.5 py-1.5 text-xs text-slate-200 ' +
-  'placeholder:text-slate-600 focus:border-slate-600 focus:outline-none'
+  'placeholder:text-slate-400 focus:border-slate-600 focus:outline-none'
 
 /// A placeholder that says what would be here and what to do about it.
 export function Empty({ title, children }: { title: string; children?: ReactNode }) {
   return (
     <div className="rounded-lg border border-dashed border-slate-800 px-6 py-12 text-center">
       <p className="text-sm text-slate-400">{title}</p>
-      {children && <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-slate-600">{children}</p>}
+      {children && <p className="mx-auto mt-2 max-w-md text-xs leading-relaxed text-slate-400">{children}</p>}
     </div>
   )
 }

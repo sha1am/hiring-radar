@@ -32,6 +32,8 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 export function toQuery(f: Filters): string {
   const p = new URLSearchParams()
   p.set('hours', String(f.hours))
+  if (f.limit !== 200) p.set('limit', String(f.limit))
+  if (f.language) p.set('language', f.language)
   if (f.time === 'found') p.set('time', f.time)
   if (f.q) p.set('q', f.q)
   if (f.source) p.set('source', f.source)
@@ -85,6 +87,11 @@ export const saveDraft = (id: number, subject: string, body: string) =>
 
 export const getDescription = (id: number) =>
   req<{ body: string }>('/api/candidate/' + id + '/description')
+
+export const setSaved = (id: number, saved: boolean) =>
+  req<{ id: number; saved: boolean }>(`/api/candidate/${id}/saved`, {
+    method: 'PUT', body: JSON.stringify({ saved }),
+  })
 
 export const dismissVisible = (ids: number[]) =>
   req<{ ok: boolean; dismissed: number }>(

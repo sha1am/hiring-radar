@@ -2,14 +2,13 @@ import { useEffect, useState } from 'react'
 import { getSearch, putSearch } from '../api'
 import type { View } from '../hooks'
 import type { Search, SearchOptions } from '../types'
-import { Skeleton, inputClass } from '../ui'
+import { Skeleton, inputClass, languageLabel } from '../ui'
 
 const names = new Intl.DisplayNames(['en'], { type: 'region' })
-const language = (name: string) => name === 'Go' ? 'Golang' : name
 
 export function searchLabel(search: Search, years?: number | null) {
   const countries = search.countries.map((code) => names.of(code)).join(', ') || 'All countries'
-  const languages = search.languages.map(language).join(', ') || 'All languages'
+  const languages = search.languages.map(languageLabel).join(', ') || 'All languages'
   const experience = years == null || search.experience === 'all' ? '' :
     ` · ${years} yrs${search.experience === 'stated' ? ' (stated)' : ''}`
   return `${countries} · ${languages}${experience}`
@@ -103,7 +102,7 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
   // Keep the original order while editing so checkboxes never jump beneath the pointer.
   const selectedFirst = (values: string[]) => (a: [string, string], b: [string, string]) =>
     Number(values.includes(b[0])) - Number(values.includes(a[0]))
-  const languages = options.languages.map((v): [string, string] => [v, language(v)])
+  const languages = options.languages.map((v): [string, string] => [v, languageLabel(v)])
     .sort((a, b) => a[1].localeCompare(b[1]))
   const countries = [...options.countries].sort((a, b) =>
     Number(b[0] === 'IN') - Number(a[0] === 'IN') || selectedFirst(options.search.countries)(a, b))
@@ -152,7 +151,7 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
             <div className="flex flex-wrap gap-2">
               {draft.languages.map((v) => (
                 <span key={v} className="rounded-md bg-slate-900 px-2 py-1">
-                  <span className="text-slate-200">{language(v)}</span> · {profile.employment_stack.includes(v)
+                  <span className="text-slate-200">{languageLabel(v)}</span> · {profile.employment_stack.includes(v)
                     ? 'Work experience' : profile.project_stack.includes(v) ? 'Projects'
                     : profile.stack.includes(v) ? 'Skills list' : 'No résumé match'}
                 </span>

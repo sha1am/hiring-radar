@@ -257,6 +257,20 @@ pub fn is_language(label: &str) -> bool {
         .any(|l| l.eq_ignore_ascii_case(label.trim()))
 }
 
+/// Use the same canonical label for both Search and quick Radar lookups.
+pub fn language_label(input: &str) -> Option<&'static str> {
+    let term = input.trim();
+    let term = if term.eq_ignore_ascii_case("Golang") {
+        "Go"
+    } else {
+        term
+    };
+    LANGUAGES
+        .iter()
+        .copied()
+        .find(|lang| lang.eq_ignore_ascii_case(term))
+}
+
 /// Just the languages a post names.
 pub fn languages(tags: &[String]) -> Vec<String> {
     tags.iter().filter(|t| is_language(t)).cloned().collect()

@@ -2,16 +2,16 @@ import { useEffect, useState } from 'react'
 import type { Facet, Filters as F, SortKey } from '../types'
 import { emptyFilters } from '../types'
 import { useDebounced } from '../hooks'
-import { Segmented, inputClass } from '../ui'
+import { Segmented, inputClass, languageLabel } from '../ui'
 
 /// Two questions that want opposite orderings. "What just landed" is a feed you
 /// read newest-first and stop when you recognise something; "what is worth my
 /// afternoon" is a ranking, where the best match from six hours ago beats a
 /// fresh mediocre one.
 const SORTS: [SortKey, string, string][] = [
-  ['newest', 'new', 'Newest first'],
-  ['score', 'best', 'Highest match score first'],
-  ['oldest', 'old', 'Oldest first — for working back through a backlog'],
+  ['newest', 'Newest', 'Newest first'],
+  ['score', 'Best fit', 'Highest match score first'],
+  ['oldest', 'Oldest', 'Oldest first — for working back through a backlog'],
 ]
 
 const TIMELINES: [F['time'], string, string][] = [
@@ -30,7 +30,7 @@ const WINDOWS: [number, string, string][] = [
 /// The stored keys are terse; these are what a person reads.
 /// The verdict keys are terse; these say what they mean.
 const VERDICT_LABEL: Record<string, string> = {
-  apply: 'Apply',
+  apply: 'Strong fit',
   stretch: 'Stretch',
   reach: 'Reach',
   skip: 'Skip',
@@ -89,7 +89,7 @@ function ChipRow({
 
   return (
     <div className="grid grid-cols-[3.5rem_1fr] items-start gap-2">
-      <span className="pt-1 text-right text-[10px] uppercase tracking-[0.08em] text-slate-600">
+      <span className="pt-1 text-right text-[10px] uppercase tracking-[0.08em] text-slate-400">
         {label}
       </span>
       <div className="flex flex-wrap gap-1">
@@ -108,7 +108,7 @@ function ChipRow({
             >
               {labelFor?.[f.value] ?? f.label}
               {f.count !== null && (
-                <span className={`ml-1 ${on ? 'text-slate-500' : 'text-slate-600'}`}>{f.count}</span>
+                <span className={`ml-1 ${on ? 'text-slate-500' : 'text-slate-400'}`}>{f.count}</span>
               )}
             </button>
           )
@@ -130,6 +130,10 @@ function ChipRow({
 /// intersection of two roles is empty by definition.
 export function FilterBar({
   filters,
+  languages,
+  counts,
+  allLanguages,
+  updating,
   setFilters,
   sources,
   statuses,
@@ -145,6 +149,10 @@ export function FilterBar({
   onDismissAll,
 }: {
   filters: F
+  languages: string[]
+  counts: Record<string, number>
+  allLanguages: number
+  updating: boolean
   setFilters: (f: F) => void
   sources: Facet[]
   statuses: Facet[]
@@ -163,7 +171,7 @@ export function FilterBar({
   const [q, setQ] = useState(filters.q)
   const debounced = useDebounced(q)
   useEffect(() => {
-    if (debounced !== filters.q) setFilters({ ...filters, q: debounced })
+    if (debounced !== filters.q) setFilters({ ...filters, q: debounced, limit: 200 })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [debounced])
   useEffect(() => setQ(filters.q), [filters.q])
@@ -172,47 +180,61 @@ export function FilterBar({
   const [armed, setArmed] = useState<number[] | null>(null)
   const [clearing, setClearing] = useState(false)
   const [failure, setFailure] = useState(false)
-  useEffect(() => { setArmed(null); setFailure(false) }, [filters])
+  useEffect(() => { setArmed(null); setFailure(false) }, [filters, q])
 
   const n = activeCount(filters)
   // Open when something is already narrowing the board — usually a reload of a
   // filtered URL, where a collapsed panel would hide why the list is short.
-  const [open, setOpen] = useState(n > 0)
+  const [open, setOpen] = useState(n > (filters.q ? 1 : 0))
 
-  const set = (patch: Partial<F>) => setFilters({ ...filters, ...patch })
+  const set = (patch: Partial<F>) => setFilters({ ...filters, limit: 200, ...patch })
+  // Keep an old bookmark removable even after the active search changes.
+  const choices = [...new Set(['', ...languages, filters.language])]
 
   return (
     <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-2">
+      {choices.length > 1 && (
+        <div role="group" aria-label="Focus on one language" className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+          {choices.map((lang) => {
+            const selected = lang === filters.language
+            const count = lang ? (Object.hasOwn(counts, lang) ? counts[lang] : 0) : allLanguages
+            return (
+              <button key={lang} aria-pressed={selected} onClick={() => set({ language: lang })}
+                className={`flex min-h-9 items-center gap-1.5 rounded-lg border px-2 text-xs font-medium sm:gap-2 sm:px-3 sm:text-sm ${
+                  selected ? 'border-sky-400/60 bg-sky-400/15 text-sky-100' : 'border-slate-800 bg-slate-900/50 text-slate-300 hover:border-slate-600'
+                }`}>
+                {lang ? languageLabel(lang) : 'All'}
+                <span className={`text-xs tabular-nums ${selected ? 'text-sky-300' : 'text-slate-400'}`}>
+                  {updating ? '…' : count}
+                </span>
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
         <Segmented options={TIMELINES} value={filters.time} onChange={(time) => set({ time })} />
         <Segmented options={WINDOWS} value={filters.hours} onChange={(hours) => set({ hours })} />
-
-        <input
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-          placeholder="Search titles, companies, places…"
-          className={`${inputClass} min-w-[12rem] flex-1`}
-        />
-
-        <Segmented options={SORTS} value={filters.sort} onChange={(sort) => set({ sort })} />
-
-        <button
-          onClick={() => setOpen(!open)}
-          aria-expanded={open}
-          className={`flex shrink-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs transition-colors ${
-            n > 0
-              ? 'bg-slate-200 text-slate-900'
-              : 'text-slate-400 ring-1 ring-slate-800 hover:text-slate-100'
-          }`}
-        >
-          Filters
-          {n > 0 && (
-            <span className="rounded-full bg-slate-900/20 px-1.5 text-[10px]">{n}</span>
-          )}
-          <span aria-hidden className="text-[9px] opacity-60">
-            {open ? '▲' : '▼'}
-          </span>
-        </button>
+        <div className="flex min-w-0 grow basis-full items-center gap-2 sm:basis-64">
+          <input
+            type="search" aria-label="Search titles, companies, locations and languages"
+            value={q}
+            onChange={(e) => setQ(e.target.value)}
+            placeholder="Title, company, language…"
+            className={`${inputClass} h-9 min-w-0 flex-1 placeholder:text-slate-400`}
+          />
+          <button onClick={() => setOpen(!open)} aria-expanded={open}
+            className={`flex h-9 shrink-0 items-center gap-1.5 rounded-md px-2.5 text-xs transition-colors ${
+              n > 0 || open ? 'bg-sky-400/15 text-sky-200 ring-1 ring-sky-400/40'
+                : 'text-slate-300 ring-1 ring-slate-800 hover:text-white'
+            }`}>
+            <svg aria-hidden viewBox="0 0 20 20" className="h-4 w-4" fill="none" stroke="currentColor" strokeWidth="1.5">
+              <path d="M2 6h4m4 0h8M2 14h8m4 0h4" />
+              <circle cx="8" cy="6" r="2" /><circle cx="12" cy="14" r="2" />
+            </svg>
+            Filters{n > 0 && ` (${n})`}
+          </button>
+        </div>
       </div>
 
       {open && (
@@ -263,12 +285,12 @@ export function FilterBar({
           />
 
           <div className="grid grid-cols-[3.5rem_1fr] items-start gap-2 border-t border-slate-800/60 pt-2.5">
-            <span className="pt-1.5 text-right text-[10px] uppercase tracking-[0.08em] text-slate-600">
+            <span className="pt-1.5 text-right text-[10px] uppercase tracking-[0.08em] text-slate-400">
               more
             </span>
             <div className="flex flex-wrap items-center gap-2">
               <select
-                value={filters.source}
+                aria-label="Source" value={filters.source}
                 onChange={(e) => set({ source: e.target.value })}
                 className={inputClass}
               >
@@ -280,19 +302,19 @@ export function FilterBar({
                 ))}
               </select>
               <select
-                value={filters.status}
+                aria-label="Status" value={filters.status}
                 onChange={(e) => set({ status: e.target.value })}
                 className={inputClass}
               >
                 <option value="">any status</option>
                 {statuses.map((o) => (
                   <option key={o.value} value={o.value}>
-                    {o.label}
+                    {o.value === 'expired' ? 'Alert window ended' : o.label}
                   </option>
                 ))}
               </select>
               <select
-                value={filters.tier}
+                aria-label="Tier" value={filters.tier}
                 onChange={(e) => set({ tier: e.target.value })}
                 className={inputClass}
               >
@@ -333,22 +355,34 @@ export function FilterBar({
 
       <div className="flex flex-wrap items-center justify-between gap-2">
         <p className="text-xs text-slate-400" aria-live="polite">
-          <span className="font-medium text-slate-200">{shown}</span>
-          {shown !== total && ` of ${total}`} {filters.time} in the last {filters.hours}h
+          {updating ? 'Updating matches…' : (
+            <span className="font-semibold text-slate-200">
+              {shown !== total && `${shown} of `}{total} {total === 1 ? 'match' : 'matches'}
+            </span>
+          )}
         </p>
-        <div className="flex items-center gap-3">
-          {n > 0 && (
+        <Segmented options={SORTS} value={filters.sort} onChange={(sort) => set({ sort })} />
+      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs leading-5 text-slate-400">
+        <span className="flex-1 basis-44">
+          {filters.time === 'found' ? 'First seen in this window. Jobs may be older.'
+            : filters.hours === 1 ? 'Only listings with a precise source time.'
+              : filters.sort === 'score' ? 'Highest match scores first.' : 'Posting date when available.'}
+        </span>
+        <div className="flex flex-wrap items-center gap-3">
+          {(n > 0 || filters.language) && (
             <button
-              // Clears what you're looking for. Keeps the window and the ordering,
-              // which are how you're reading the board, not what you're after.
-              onClick={() => setFilters({ ...emptyFilters(filters.hours), time: filters.time, sort: filters.sort })}
-              className="text-xs text-slate-500 hover:text-slate-200"
+              onClick={() => {
+                setQ('')
+                setFilters({ ...emptyFilters(filters.hours), time: filters.time, sort: filters.sort })
+              }}
+              className="text-xs text-sky-300 hover:text-sky-100"
             >
               Clear filters
             </button>
           )}
           {failure && <span role="alert" className="text-xs text-rose-300">Couldn’t dismiss jobs. Try again.</span>}
-          {dismissible.length > 0 &&
+          {!updating && q === filters.q && dismissible.length > 0 &&
             (armed ? (
               <span className="flex items-center gap-2 text-xs">
                 <span className="text-slate-400">Dismiss {armed.length}?</span>
@@ -379,10 +413,10 @@ export function FilterBar({
             ) : (
               <button
                 onClick={() => { setFailure(false); setArmed(dismissible) }}
-                title="Dismiss every row this filter is showing. Anything you have sent or applied to is left alone."
-                className="text-xs text-slate-500 hover:text-rose-300"
+                title="Dismiss visible jobs except saved, sent and applied jobs."
+                className="text-xs text-slate-400 hover:text-rose-300"
               >
-                Dismiss all
+                Dismiss shown
               </button>
             ))}
         </div>
