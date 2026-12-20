@@ -1,8 +1,11 @@
 //! The Workday CXS API, and the two undocumented traps in it.
 
+use super::scope::Scope;
 use super::target::Target;
+use crate::sources::common::board::Row;
 use crate::sources::common::{brief, status_hint};
 use serde::Deserialize;
+use tokio::time::{Duration, Instant};
 
 /// Postings per request.
 ///
@@ -20,17 +23,11 @@ const BROWSER_UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
 #[serde(rename_all = "camelCase")]
 pub struct JobsPage {
     #[serde(default)]
-    pub job_postings: Vec<Posting>,
-    /// **Not usable for pagination**, which is why nothing reads it.
-    ///
-    /// It is correct on the first page and then collapses to 0 on every page
-    /// after, so the obvious `while fetched < total` loop exits after one page
-    /// and quietly reports the first twenty jobs as the whole company. Page
-    /// until a page comes back short instead.
-    ///
-    /// Kept, unread, so the trap is documented where someone would otherwise
-    /// reach for it — and so the test below can assert the shape.
-    #[allow(dead_code)]
+    pub job_postings: Vec<Row<Posting>>,
+    #[serde(default)]
+    pub facets: serde_json::Value,
+    // Only the discovery response reliably supplies this hint. Never stop
+    // pagination based on the total returned by a later page.
     #[serde(default)]
     pub total: i64,
 }
@@ -92,12 +89,44 @@ struct DetailEnvelope {
     job_posting_info: Option<Detail>,
 }
 
-enum PageError {
+#[derive(Debug)]
+pub enum FetchError {
+    Limited(i64),
+    RejectedFacet,
+    Forbidden,
     Transient(String),
     Stop(String),
 }
 
-impl PageError {
+impl std::fmt::Display for FetchError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Limited(_) => f.write_str("HTTP 429 — rate limited"),
+            Self::Forbidden => f.write_str("HTTP 403 — access refused"),
+            Self::RejectedFacet => f.write_str("location filter rejected"),
+            Self::Stop(why) | Self::Transient(why) => f.write_str(why),
+        }
+    }
+}
+
+impl FetchError {
+    fn check(response: &reqwest::Response) -> Result<(), Self> {
+        match response.status().as_u16() {
+            429 => {
+                let now = crate::model::now();
+                let until = response
+                    .headers()
+                    .get(reqwest::header::RETRY_AFTER)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| crate::sources::common::http::retry_after(s, now))
+                    .unwrap_or(now + 1800);
+                Err(Self::Limited(until.max(now + 900)))
+            }
+            403 => Err(Self::Forbidden),
+            _ => Ok(()),
+        }
+    }
+
     fn transport(error: reqwest::Error) -> Self {
         if error.is_timeout() || error.is_connect() || error.is_body() {
             Self::Transient(brief(&error))
@@ -112,6 +141,7 @@ pub struct Client {
     /// Overridable so pagination and parsing can be exercised against a fixture
     /// server. Workday is per-tenant, so this replaces the whole host.
     base_override: Option<String>,
+    next_start: tokio::sync::Mutex<Instant>,
 }
 
 impl Client {
@@ -123,7 +153,23 @@ impl Client {
         Self {
             http,
             base_override,
+            next_start: tokio::sync::Mutex::new(Instant::now()),
         }
+    }
+
+    // Limit the combined request rate across all employers, including
+    // retries and detail requests. Slow responses can still overlap.
+    async fn pace(&self) {
+        if self
+            .base_override
+            .as_deref()
+            .is_some_and(|s| s.starts_with("http://127.0.0.1:"))
+        {
+            return;
+        }
+        let mut next = self.next_start.lock().await;
+        tokio::time::sleep_until(*next).await;
+        *next = Instant::now() + Duration::from_millis(1000);
     }
 
     fn api_root(&self, t: &Target) -> String {
@@ -142,25 +188,40 @@ impl Client {
 
     /// This POST only reads a page. Retry the same offset once for a
     /// transient failure, never for malformed data, a 4xx, or Retry-After.
-    pub async fn page(&self, t: &Target, offset: usize) -> Result<JobsPage, String> {
-        let result = match self.page_once(t, offset).await {
-            Err(PageError::Transient(why)) => {
+    pub async fn page(
+        &self,
+        t: &Target,
+        offset: usize,
+        scope: Option<&Scope>,
+    ) -> Result<JobsPage, FetchError> {
+        let result = match self.page_once(t, offset, scope).await {
+            Err(FetchError::Transient(why)) => {
                 tracing::debug!(target = %t.label(), offset, why, "retrying Workday page");
                 tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-                self.page_once(t, offset).await
+                self.page_once(t, offset, scope).await
             }
             other => other,
         };
         result.map_err(|e| match e {
-            PageError::Transient(why) => format!("{why} after one retry"),
-            PageError::Stop(why) => why,
+            FetchError::Transient(why) => FetchError::Stop(format!("{why} after one retry")),
+            other => other,
         })
     }
 
-    async fn page_once(&self, t: &Target, offset: usize) -> Result<JobsPage, PageError> {
+    async fn page_once(
+        &self,
+        t: &Target,
+        offset: usize,
+        scope: Option<&Scope>,
+    ) -> Result<JobsPage, FetchError> {
+        self.pace().await;
         let url = format!("{}/jobs", self.api_root(t));
+        let mut filters = serde_json::Map::new();
+        if let Some(filter) = scope {
+            filters.insert(filter.key.clone(), serde_json::json!(filter.ids));
+        }
         let body = serde_json::json!({
-            "appliedFacets": {},
+            "appliedFacets": filters,
             "limit": PAGE_SIZE,
             "offset": offset,
             "searchText": ""
@@ -182,11 +243,15 @@ impl Client {
             .json(&body)
             .send()
             .await
-            .map_err(PageError::transport)?;
+            .map_err(FetchError::transport)?;
 
+        FetchError::check(&resp)?;
         let status = resp.status();
         if !status.is_success() {
             let code = status.as_u16();
+            if offset == 0 && scope.is_some() && matches!(code, 400 | 422) {
+                return Err(FetchError::RejectedFacet);
+            }
             // 422 is how several tenants say "that offset is past the end" —
             // Dell, Expedia and Walmart all return it once you page far enough.
             // Reporting it as a failure marked healthy tenants broken *after*
@@ -196,10 +261,6 @@ impl Client {
             }
             let why = match code {
                 404 => "HTTP 404 — no such tenant or site; check the careers URL".to_string(),
-                403 => {
-                    "HTTP 403 — the tenant is refusing this client; it may be geo- or bot-blocked"
-                        .to_string()
-                }
                 422 => {
                     "HTTP 422 — the tenant rejected the query shape on the first page".to_string()
                 }
@@ -209,18 +270,19 @@ impl Client {
                 if matches!(code, 500 | 502 | 503 | 504)
                     && !resp.headers().contains_key(reqwest::header::RETRY_AFTER)
                 {
-                    PageError::Transient(why)
+                    FetchError::Transient(why)
                 } else {
-                    PageError::Stop(why)
+                    FetchError::Stop(why)
                 },
             );
         }
 
-        resp.json::<JobsPage>().await.map_err(PageError::transport)
+        resp.json::<JobsPage>().await.map_err(FetchError::transport)
     }
 
     /// One posting's description. Costs a request, so callers ration it.
-    pub async fn detail(&self, t: &Target, external_path: &str) -> Result<Detail, reqwest::Error> {
+    pub async fn detail(&self, t: &Target, external_path: &str) -> Result<Detail, FetchError> {
+        self.pace().await;
         let url = format!(
             "{}{}",
             self.api_root(t),
@@ -238,9 +300,15 @@ impl Client {
             .header("accept-language", "en-US")
             .header("user-agent", BROWSER_UA)
             .send()
-            .await?
-            .error_for_status()?;
-        let env: DetailEnvelope = resp.json().await?;
+            .await
+            .map_err(FetchError::transport)?;
+        FetchError::check(&resp)?;
+        let env: DetailEnvelope = resp
+            .error_for_status()
+            .map_err(FetchError::transport)?
+            .json()
+            .await
+            .map_err(FetchError::transport)?;
         Ok(env.job_posting_info.unwrap_or_default())
     }
 }
@@ -288,8 +356,8 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(p.job_postings.len(), 2);
-        assert!(p.job_postings[0].title.is_none());
-        assert_eq!(p.job_postings[1].title.as_deref(), Some("SRE"));
+        assert!(matches!(&p.job_postings[0], Row::Valid(p) if p.title.is_none()));
+        assert!(matches!(&p.job_postings[1], Row::Valid(p) if p.title.as_deref() == Some("SRE")));
     }
 
     #[test]
@@ -299,8 +367,8 @@ mod tests {
             "jobPostings": [{"title": "SRE", "externalPath": "/job/X"}]
         }))
         .unwrap();
-        assert_eq!(p.job_postings[0].title.as_deref(), Some("SRE"));
-        assert!(p.job_postings[0].posted_on.is_none());
+        assert!(matches!(&p.job_postings[0], Row::Valid(p) if p.title.as_deref() == Some("SRE")));
+        assert!(matches!(&p.job_postings[0], Row::Valid(p) if p.posted_on.is_none()));
     }
 
     #[test]

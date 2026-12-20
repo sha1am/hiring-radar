@@ -1,7 +1,7 @@
 //! Tolerate a bad listing without treating a broken board as an empty one.
 use serde::{de::IgnoredAny, Deserialize};
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Debug)]
 #[serde(untagged)]
 pub enum Row<T> {
     Valid(T),

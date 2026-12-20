@@ -151,6 +151,8 @@ pub struct Settings {
     #[serde(default)]
     pub lever_boards: Vec<String>,
     #[serde(default)]
+    pub amazon_enabled: bool,
+    #[serde(default)]
     pub ashby_enabled: bool,
     #[serde(default)]
     pub ashby_boards: Vec<String>,
@@ -266,7 +268,7 @@ fn def_stack_policy() -> String {
 }
 
 /// The newest set of one-time corrections. See `Settings::migrate`.
-pub const CURRENT_VERSION: i64 = 4;
+pub const CURRENT_VERSION: i64 = 5;
 
 /// Whether every entry names a place inside one country.
 ///
@@ -352,6 +354,7 @@ impl Settings {
             greenhouse_boards: c.greenhouse.boards.clone(),
             lever_enabled: true,
             lever_boards: Vec::new(),
+            amazon_enabled: true,
             ashby_enabled: true,
             ashby_boards: Vec::new(),
             workday_enabled: true,
@@ -390,6 +393,7 @@ impl Settings {
             "boards" => {
                 self.greenhouse_enabled = true;
                 self.lever_enabled = true;
+                self.amazon_enabled = true;
                 self.ashby_enabled = true;
                 self.workday_enabled = true;
                 self.linkedin_guest_enabled = false;
@@ -398,6 +402,7 @@ impl Settings {
             "posts" => {
                 self.greenhouse_enabled = false;
                 self.lever_enabled = false;
+                self.amazon_enabled = false;
                 self.ashby_enabled = false;
                 self.workday_enabled = false;
                 self.linkedin_guest_enabled = false;
@@ -406,6 +411,7 @@ impl Settings {
             "all" => {
                 self.greenhouse_enabled = true;
                 self.lever_enabled = true;
+                self.amazon_enabled = true;
                 self.ashby_enabled = true;
                 self.workday_enabled = true;
                 self.linkedin_guest_enabled = true;
@@ -568,11 +574,19 @@ impl Settings {
             // Respect installations explicitly limited to posts or custom sources.
             self.ashby_enabled = matches!(self.mode.as_str(), "boards" | "all");
         }
+        if self.settings_version < 5 {
+            self.amazon_enabled = matches!(self.mode.as_str(), "boards" | "all");
+        }
         if self.settings_version != CURRENT_VERSION {
             self.settings_version = CURRENT_VERSION;
             changed = true;
         }
         changed
+    }
+
+    pub fn amazon_active(&self) -> bool {
+        self.amazon_enabled
+            && (self.search.countries.is_empty() || self.search.countries.iter().any(|c| c == "IN"))
     }
 
     pub fn has_resume(&self) -> bool {
@@ -608,6 +622,9 @@ mod tests {
             assert!(s.migrate());
             s.sanitize();
             assert_eq!(s.ashby_enabled, matches!(mode, "all" | "boards"));
+            assert_eq!(s.amazon_active(), matches!(mode, "all" | "boards"));
+            s.search.countries = vec!["DE".into()];
+            assert!(!s.amazon_active());
             assert_eq!(s.lever_enabled, mode != "posts");
             assert_eq!(s.search.languages, ["Rust"]);
             s.mode = "custom".into();

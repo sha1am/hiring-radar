@@ -166,6 +166,7 @@ impl Status {
             ("linkedin_guest", s.linkedin_guest_enabled),
             ("linkedin_voyager", s.voyager_enabled),
             ("lever", s.lever_enabled),
+            ("amazon", s.amazon_active()),
             ("ashby", s.ashby_enabled),
             ("workday", s.workday_enabled),
         ] {

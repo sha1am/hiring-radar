@@ -6,6 +6,7 @@ import http.client
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 import secrets
 import socket
 import subprocess
@@ -42,6 +43,21 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/amazon?"):
+            query = parse_qs(urlsplit(self.path).query)
+            assert query["normalized_country_code[]"] == ["IND"]
+            assert query["category[]"] == ["software-development"]
+            date = time.strftime("%B %d, %Y", time.gmtime(time.time() - 2 * 86400))
+            opening = dict(id_icims="100", title="Software Development Engineer",
+                           job_path="/en/jobs/100/engineer", posted_date=date,
+                           country_code="IND", city="Hyderabad",
+                           basic_qualifications="3+ years of experience<br/>C++17 required")
+            old = dict(opening, posted_date="June 15, 2020")
+            if query["offset"] == ["0"]:
+                return self.reply({"jobs": [old] * 48 + [opening, None]})
+            assert query["offset"] == ["50"]
+            return self.reply({"jobs": [opening, dict(opening, id_icims="101",
+                                     job_path="/en/jobs/101/another-engineer")]})
         if self.path.startswith("/guest"):
             return self.reply([])
         if self.path == "/demo/jobs?content=false":
@@ -86,7 +102,7 @@ def exercise(folder, server):
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
     origin = "http://" + addr
     env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_GREENHOUSE_BASE=server,
-               RADAR_LEVER_BASE=server, RADAR_ASHBY_BASE=server, RADAR_LI_GUEST_BASE=server+"/guest",
+               RADAR_LEVER_BASE=server, RADAR_ASHBY_BASE=server, RADAR_AMAZON_URL=server+"/amazon", RADAR_LI_GUEST_BASE=server+"/guest",
                RADAR_BIND=addr, RADAR_BASE_URL=origin,
                RADAR_ACCESS_SHA256=hashlib.sha256(KEY.encode()).hexdigest())
     for boot in range(3):
@@ -125,7 +141,7 @@ def exercise(folder, server):
                 state = request("/api/bootstrap?hours=1")
                 boards = {s["name"]: s for s in state["status"]["sources"]}
                 if (all(boards[name]["last_run"] and not boards[name]["running"]
-                        for name in ("ashby", "greenhouse", "lever"))
+                        for name in ("amazon", "ashby", "greenhouse", "lever"))
                         and (not boot or len(pushes) >= 2)):
                     break
                 time.sleep(0.05)
@@ -135,15 +151,23 @@ def exercise(folder, server):
             assert boards["ashby"]["last_success"]
             rows = state["radar"]["items"]
             assert len(rows) == (2 if boot == 0 else 4), [(r["company"], r["title"]) for r in rows]
+            assert state["radar"]["weekly_matching"] == len(rows) + 2
+            assert boards["amazon"]["fetched"] == 52
+            assert not request("/api/radar?hours=24&source=amazon")["items"]
+            week = request("/api/radar?hours=168&source=amazon")
+            assert len(week["items"]) == 2
+            assert all(j["years"] == "3+ yrs" and "C++" in j["tags"] for j in week["items"])
             lever = next(r for r in rows if r["source"] == "lever")
             assert lever["apply_target"] == lever["url"]
             if boot == 0:
                 assert all(row["status"] == "backfilled" for row in rows) and not pushes
                 settings = request("/api/settings")
                 assert not settings["fresh_topic"]
+                settings["radar_hours"] = 48
                 settings["fresh_topic"] = TOPIC
                 assert request("/api/settings", "PUT", json.dumps(settings))["fresh_topic"] == TOPIC
             else:
+                assert request("/api/bootstrap")["radar"]["window_hours"] == 48
                 assert sorted(pushes) == [("/" + TOPIC, "https://example.org/apply/2"),
                                           ("/" + TOPIC, ASHBY_APPLY)], "unexpected delivery"
                 ashby = next(r for r in rows if r["source"] == "ashby")

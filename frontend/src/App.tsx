@@ -219,6 +219,9 @@ function RadarView({
         tags={radar.tags}
         shown={radar.items.length}
         total={radar.matching}
+        weeklyTotal={radar.weekly_matching}
+        excludedExperience={radar.excluded_experience}
+        editSearch={editSearch}
         dismissible={radar.items.filter((c) => !c.saved && !['applied', 'sent', 'dismissed'].includes(c.status)).map((c) => c.id)}
         onDismissAll={async (ids) => {
           const r = await dismissVisible(ids)
@@ -234,11 +237,12 @@ function RadarView({
               Include jobs first found in the last hour
             </button>
           )}
-          {filters.hours < 168 ? (
-            <button className="text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, hours: filters.hours < 24 ? 24 : 168 })}>
-              See the last {filters.hours < 24 ? '24 hours' : '7 days'}
-            </button>
-          ) : <button className="text-sky-300 hover:underline" onClick={editSearch}>Review search preferences</button>}
+          {radar.weekly_matching === 0 && (
+            <div>
+              {filters.hours < 168 && <p className="pb-2">No matches for these filters in the last 7 days.</p>}
+              <button className="text-sky-300 hover:underline" onClick={editSearch}>Review search preferences</button>
+            </div>
+          )}
         </Empty>
       ) : (
         <>
@@ -356,8 +360,8 @@ function OutboxView({
 
 export default function App() {
   const [view, go] = useView()
-  // Open on the past day unless a bookmarked URL specifies a window.
-  const [filters, setFilters] = useFilters(24)
+  // Zero omits the query parameter so the server applies the saved window.
+  const [filters, setFilters] = useFilters(0)
   const [loadedFilters, setLoadedFilters] = useState<typeof filters | null>(null)
   const [data, setData] = useState<Bootstrap | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -480,7 +484,7 @@ export default function App() {
         openStatus={() => go('status')}
         radar={data.radar}
         status={data.status}
-        filters={filters}
+        filters={filters.hours ? filters : { ...filters, hours: data.radar.window_hours }}
         updating={loadedFilters !== filters}
         setFilters={setFilters}
         onChanged={reload}

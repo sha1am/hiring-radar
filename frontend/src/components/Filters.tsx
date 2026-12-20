@@ -145,6 +145,9 @@ export function FilterBar({
   tags,
   shown,
   total,
+  weeklyTotal,
+  excludedExperience,
+  editSearch,
   dismissible,
   onDismissAll,
 }: {
@@ -164,6 +167,9 @@ export function FilterBar({
   tags: Facet[]
   shown: number
   total: number
+  weeklyTotal: number
+  excludedExperience: number
+  editSearch: () => void
   /// Dismiss everything currently listed. Returns how many rows went.
   dismissible: number[]
   onDismissAll: (ids: number[]) => Promise<number>
@@ -190,6 +196,9 @@ export function FilterBar({
   const set = (patch: Partial<F>) => setFilters({ ...filters, limit: 200, ...patch })
   // Keep an old bookmark removable even after the active search changes.
   const choices = [...new Set(['', ...languages, filters.language])]
+  const windows = WINDOWS.some(([h]) => h === filters.hours) ? WINDOWS
+    : [...WINDOWS, [filters.hours, `${filters.hours}h`, 'Saved window'] as typeof WINDOWS[number]]
+      .sort(([a], [b]) => a - b)
 
   return (
     <div className="space-y-3">
@@ -214,7 +223,7 @@ export function FilterBar({
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
         <Segmented options={TIMELINES} value={filters.time} onChange={(time) => set({ time })} />
-        <Segmented options={WINDOWS} value={filters.hours} onChange={(hours) => set({ hours })} />
+        <Segmented options={windows} value={filters.hours} onChange={(hours) => set({ hours })} />
         <div className="flex min-w-0 grow basis-full items-center gap-2 sm:basis-64">
           <input
             type="search" aria-label="Search titles, companies, locations and languages"
@@ -354,15 +363,26 @@ export function FilterBar({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-slate-400" aria-live="polite">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400" aria-live="polite">
           {updating ? 'Updating matches…' : (
             <span className="font-semibold text-slate-200">
               {shown !== total && `${shown} of `}{total} {total === 1 ? 'match' : 'matches'}
             </span>
           )}
-        </p>
+          {!updating && filters.hours < 168 && weeklyTotal > total && (
+            <button onClick={() => set({ hours: 168 })}
+              className="rounded-md bg-sky-400/10 px-2.5 py-1.5 font-medium text-sky-300 hover:bg-sky-400/20">
+              View {weeklyTotal} over 7 days →
+            </button>
+          )}
+        </div>
         <Segmented options={SORTS} value={filters.sort} onChange={(sort) => set({ sort })} />
       </div>
+      {!updating && excludedExperience > 0 && (
+        <button onClick={editSearch} className="block text-left text-xs text-slate-400 hover:text-sky-300">
+          Your experience filter hides {excludedExperience} {excludedExperience === 1 ? 'job' : 'jobs'} in this window. <span className="text-sky-300">Review search</span>
+        </button>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs leading-5 text-slate-400">
         <span className="flex-1 basis-44">
           {filters.time === 'found' ? 'First seen in this window. Jobs may be older.'

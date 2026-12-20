@@ -9,7 +9,7 @@ You decide whether to submit an application.
 this is the first publication time, for Lever it is the creation time, for
 Ashby it is the supplied publication timestamp and for LinkedIn posts it is
 the post time. A later edit to a known listing does not reset the clock.
-Wider windows include date-only listings and show “Seen” for unknown dates.
+Wider windows include date-only listings from Amazon Jobs, Workday and LinkedIn guest search. They show “Seen” for unknown dates.
 Those jobs do not trigger first-hour alerts.
 
 Use **Found → 1h** to see everything the crawler first picked up in the past
@@ -194,13 +194,22 @@ A cold start runs a scan. [Render Free](https://render.com/docs/free) sleeps
 after 15 idle minutes, and [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 can run late or be disabled after 60 days of inactivity on a public repository.
 While awake, the hosted configuration polls Greenhouse, Lever and Ashby about every
-three minutes plus crawl time and up to 30 seconds of jitter. Workday runs on
-a 30-minute interval. Completed employer boards appear while slower boards are
-still scanning. Workday retries a temporary page failure once and prioritizes
-target roles and locations for its eight description requests per employer.
-Later scans use this same allowance for relevant listings with missing details,
-up to three failed requests per job. Recovered openings keep the original
+three minutes plus crawl time and up to 30 seconds of jitter. Amazon India runs every ten minutes. Workday waits 30 minutes after each scan. Completed employer boards appear while slower boards are
+still scanning. On large Workday boards, the first page provides each employer’s country
+or office filters. When one filter covers all selected countries, the next
+nine pages target them. Unsupported filters fall back to global pagination.
+Status shows the strategy and page limit. The crawler spaces requests across
+employers, retries a temporary page failure once and remembers per-employer
+HTTP 429 cooldowns across restarts. Each employer has eight description
+requests per scan, prioritized by location, plausible experience, language
+and role. Later scans retry missing descriptions up to three failures per job. Recovered openings keep the original
 discovery time. A recovered description never triggers a second application alert.
+
+The public [Amazon Jobs India search](https://www.amazon.jobs/en/search?normalized_country_code%5B%5D=IND&category%5B%5D=software-development)
+provides software roles, descriptions and qualifications. The service checks
+up to three pages of 50 results. It skips this source when the country
+selection excludes India. Requisition IDs identify openings across pages.
+The source supplies a calendar date, so first-hour alerts exclude these jobs.
 
 The [Ashby posting API](https://developers.ashbyhq.com/docs/public-job-posting-api)
 provides descriptions, application links and additional office locations.
@@ -208,7 +217,7 @@ Add one employer name from `jobs.ashbyhq.com/<board>` per line to
 [`companies/ashby.txt`](companies/ashby.txt). Only listed openings with a valid
 publication timestamp qualify. Requests run sequentially, pause on rate limits
 and use conditional requests once a board's recent IDs have been recorded.
-If one listing fails to parse on Ashby, Greenhouse or Lever, the others can
+If one listing fails to parse on Amazon, Workday, Ashby, Greenhouse or Lever, the others can
 still reach Radar. **Status** reports skipped listings.
 
 LinkedIn guest search rotates through one query every ten minutes plus jitter.
@@ -221,10 +230,6 @@ crawler check. It exercises partial results, a real request timeout, retry
 limits across restarts and both time filters using local fixtures.
 Run `python3 scripts/check-fresh-alerts.py` to test empty first scans, malformed
 listings, multi-office jobs and notification delivery to a local test receiver.
-
-To run the offline alert integration test, use `cargo build --locked` followed
-by `python3 scripts/check-fresh-alerts.py`. It uses a temporary database and
-local HTTP fixtures for a job board and a push receiver.
 
 ## The one interesting problem
 
@@ -440,38 +445,16 @@ them in for what is actually on screen and persists them, which happens once.
 
 ## Filtering the board
 
-The radar has a filter bar: free text over title, company, place and the matched
-resume terms, plus minimum score, tier, source and status. They compose, and the
-window buttons carry them, so widening from 24h to 7d narrows the same search
-rather than silently resetting it.
+Radar opens on the window saved in Settings unless a bookmark specifies
+another duration. The weekly shortcut shows how many matches you would see
+over seven days with the same filters. The experience count shows openings
+in the selected window that meet your other filters but fall outside the
+experience setting. Use **Review search** to inspect that preference.
 
-Filtering runs in SQL across the whole window, not over the rendered list. The
-query is capped at a few hundred rows, so filtering after the cap would search
-only the newest slice and quietly miss matches further back — the kind of bug
-you would never notice, because a filter that finds nothing looks exactly like a
-filter that works.
-
-A filter matching nothing says so ("No match among the 328 in this window")
-rather than showing the same empty state as a board with nothing on it.
-
-Technology chips sit under the filter bar: Go, Kafka, Postgres and so on,
-extracted from each post at ingest and offered with counts. Selecting several
-ORs them, because chips are a net for scanning rather than a sieve — picking Go
-and Rust should widen the board to both. Each chip carries the rest of the
-selection, so clicking toggles one rather than replacing everything.
-
-The extractor is a curated list, for the same reason the gazetteer is: the set
-of things a backend engineer filters on is small, stable, and full of aliases
-nothing would guess (`k8s` is Kubernetes, `psql` is Postgres). Bare "go" needs
-corroboration from something Go-flavoured before it counts, or every
-"ready to go" post gets tagged.
-
-htmx is served from the binary at `/assets/htmx.min.js`, not a CDN. Every
-interactive part of this dashboard is htmx — the filters, saving settings,
-dismiss and apply — so loading it from unpkg means that when you are offline, or
-the CDN has a bad day, a self-hosted tool running in a container on your own
-machine silently loses all of its buttons. Tailwind is still a CDN script; if it
-fails the page is ugly but works.
+Filters apply before pagination. Text searches cover titles, companies,
+locations and matched résumé terms. An exact language query uses technology
+tags from the title and description. Multiple technology chips match any
+selected tag. The language focus applies on top of these filters.
 
 ## Modes
 
@@ -479,12 +462,12 @@ Choose a preset under **Settings → Sources**, or select individual sources.
 
 | Mode | What it watches | Needs |
 |------|-----------------|-------|
-| **Employer boards only** | Ashby, Greenhouse, Lever and Workday | Public listings |
+| **Employer boards only** | Amazon India, Ashby, Greenhouse, Lever and Workday | Public listings |
 | **LinkedIn feed only** | Hashtag searches of feed posts | `li_at` cookie and a live queryId |
 | **All boards and LinkedIn** | Employer boards, guest listings and configured feed posts | Feed posts require the credentials above |
 
 Changing a checkbox selects **Custom** and preserves the other choices. Existing
-Custom and LinkedIn-only installations keep Ashby off until you select it.
+Custom and LinkedIn-only installations keep newly added sources off until you select them.
 
 ### LinkedIn posts mode
 
@@ -612,6 +595,7 @@ src/
   notify.rs          ntfy push, self-alert email, outbound application send, digest
   web.rs             axum dashboard: SSE live updates, radar view, settings, editable drafts
   sources/
+    amazon/              India software development listings and qualifications
     ashby/               public postings and alternate offices
     greenhouse/          public boards and individual descriptions
     lever/               public employer postings

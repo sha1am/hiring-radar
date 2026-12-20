@@ -95,6 +95,8 @@ export interface Facet {
 export interface RadarPage {
   language_counts: Record<string, number>
   all_languages: number
+  weekly_matching: number
+  excluded_experience: number
   matching: number
   items: Card[]
   window_hours: number
@@ -236,6 +238,7 @@ export interface Settings {
   greenhouse_boards: string[]
   lever_enabled: boolean
   lever_boards: string[]
+  amazon_enabled: boolean
   ashby_enabled: boolean
   ashby_boards: string[]
   workday_enabled: boolean

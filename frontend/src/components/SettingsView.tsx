@@ -497,7 +497,7 @@ export function SettingsPanel() {
             const mode = e.target.value
             if (mode === 'custom') return set('mode', mode)
             const boards = mode !== 'posts'
-            setS({ ...s, mode, greenhouse_enabled: boards, lever_enabled: boards, ashby_enabled: boards,
+            setS({ ...s, mode, greenhouse_enabled: boards, lever_enabled: boards, ashby_enabled: boards, amazon_enabled: boards,
               workday_enabled: boards, linkedin_guest_enabled: mode === 'all', voyager_enabled: mode !== 'boards' })
           }} className={input}>
             <option value="all">All boards and LinkedIn</option>
@@ -512,6 +512,7 @@ export function SettingsPanel() {
             ['greenhouse_enabled', 'Greenhouse boards'],
             ['lever_enabled', 'Lever boards'],
             ['ashby_enabled', 'Ashby boards'],
+            ['amazon_enabled', 'Amazon Jobs · India software development'],
             ['workday_enabled', 'Workday careers sites'],
             ['linkedin_guest_enabled', 'LinkedIn guest jobs'],
             ['voyager_enabled', 'LinkedIn feed posts — authenticated, account restrictions possible'],

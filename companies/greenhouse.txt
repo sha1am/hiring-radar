@@ -47,3 +47,9 @@ airbnb
 elastic
 datadog
 alphasense
+
+# Additional public India boards checked on 2026-12-20.
+purestorage
+netskope
+sumologic
+doordashindia

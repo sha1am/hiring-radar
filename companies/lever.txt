@@ -15,3 +15,8 @@ cred                             # CRED — verified, 12 open roles
 
 # Lever is common among Indian startups, so this is the first place to check
 # when you add a company that isn't on Greenhouse.
+
+# Public boards with India openings checked on 2026-12-20.
+meesho
+zeta
+paytm

@@ -4,6 +4,24 @@ use sqlx::SqlitePool;
 use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
+// Keep a single definition of the saved search for delivery, the dashboard
+// and the count of roles excluded by the experience preference.
+const SEARCH_INDEX: &str = "SELECT c.*, NOT EXISTS (
+               SELECT 1 FROM search_filters WHERE kind IN ('profile','stated')
+               AND (c.years_min > CAST(value AS INTEGER) OR c.years_max < CAST(value AS INTEGER)
+                  OR (c.years_min IS NULL AND c.years_max IS NULL AND (
+                     kind='stated' OR (c.level IN ('principal','staff','manager') AND CAST(value AS INTEGER)<5)
+                     OR (c.level='intern' AND CAST(value AS INTEGER)>=2)
+                  )))
+           ) AS fits_experience
+         FROM candidates c
+         WHERE (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
+                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
+                           AND instr(c.countries, ','||value||',') > 0))
+           AND (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='language')
+                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
+                           AND instr(c.tags, ','||value||',') > 0))";
+
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS candidates (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -62,6 +80,9 @@ const SCHEMA: &[&str] = &[
         backfilled INTEGER NOT NULL DEFAULT 0
     )",
     "CREATE TABLE IF NOT EXISTS source_baselines (source TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS workday_cooldowns (
+        tenant TEXT PRIMARY KEY, retry_at INTEGER NOT NULL
+    )",
     // Persist guest search rotation and rate limits alongside the seen set.
     "CREATE TABLE IF NOT EXISTS linkedin_guest_schedule (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -194,23 +215,9 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
     sqlx::query("DROP VIEW IF EXISTS matching_candidates")
         .execute(&mut *tx)
         .await?;
-    sqlx::query(
-        "CREATE VIEW matching_candidates AS SELECT c.* FROM candidates c
-         WHERE (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
-                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
-                           AND instr(c.countries, ','||value||',') > 0))
-           AND (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='language')
-                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
-                           AND instr(c.tags, ','||value||',') > 0))
-           AND NOT EXISTS (
-               SELECT 1 FROM search_filters WHERE kind IN ('profile','stated')
-               AND (c.years_min > CAST(value AS INTEGER) OR c.years_max < CAST(value AS INTEGER)
-                  OR (c.years_min IS NULL AND c.years_max IS NULL AND (
-                     kind='stated' OR (c.level IN ('principal','staff','manager') AND CAST(value AS INTEGER)<5)
-                     OR (c.level='intern' AND CAST(value AS INTEGER)>=2)
-                  )))
-           )",
-    )
+    sqlx::query(&format!(
+        "CREATE VIEW matching_candidates AS SELECT * FROM ({SEARCH_INDEX}) WHERE fits_experience"
+    ))
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
@@ -740,7 +747,7 @@ impl Sort {
             Sort::Score if found => "score DESC, detected_at DESC, id DESC",
             Sort::Newest => {
                 "posted_at / 86400 DESC,
-                source IN ('workday','linkedin_guest') ASC, posted_at DESC,
+                source IN ('workday','linkedin_guest','amazon') ASC, posted_at DESC,
                 detected_at DESC, id DESC"
             }
             Sort::Oldest => "COALESCE(posted_at, detected_at) ASC, id ASC",
@@ -806,6 +813,8 @@ pub struct RadarMatches {
     pub items: Vec<Candidate>,
     pub language_counts: HashMap<String, usize>,
     pub all_languages: usize,
+    pub weekly_matching: usize,
+    pub excluded_experience: usize,
     pub matching: usize,
     pub total_in_window: i64,
     pub sources: BTreeSet<String>,
@@ -832,6 +841,8 @@ struct RadarIndexRow {
     verdict: Option<String>,
     missing: Option<String>,
     matches_filters: bool,
+    in_window: bool,
+    fits_experience: bool,
 }
 
 impl RadarMatches {
@@ -839,12 +850,13 @@ impl RadarMatches {
     /// Language counts include all matches for the other controls. The advanced
     /// choices stay available when narrowing to a specific role or technology.
     fn include(&mut self, row: RadarIndexRow, f: &RadarFilter) -> bool {
-        self.statuses.insert(row.status.clone());
-        self.sources.insert(row.source);
+        if row.in_window && row.fits_experience {
+            self.statuses.insert(row.status.clone());
+            self.sources.insert(row.source);
+        }
         if (row.status == "dismissed") != (f.status == "dismissed") {
             return false;
         }
-        self.total_in_window += 1;
         let tags = row
             .tags
             .as_deref()
@@ -853,6 +865,17 @@ impl RadarMatches {
             .filter(|t| !t.is_empty())
             .collect::<BTreeSet<_>>();
         let focused = f.language.is_empty() || tags.contains(f.language.as_str());
+        if focused && row.matches_filters {
+            if row.fits_experience {
+                self.weekly_matching += 1;
+            } else if row.in_window {
+                self.excluded_experience += 1;
+            }
+        }
+        if !row.in_window || !row.fits_experience {
+            return false;
+        }
+        self.total_in_window += 1;
         if row.matches_filters {
             self.all_languages += 1;
             for &tag in &tags {
@@ -895,7 +918,7 @@ impl RadarMatches {
     }
 }
 
-/// One scan of the active window for all facets and totals. Filter in SQL
+/// One scan of the retained week for all facets and totals. Filter in SQL
 /// before limiting, then load descriptions only for the displayed page.
 pub async fn radar_matches(
     pool: &SqlitePool,
@@ -905,6 +928,7 @@ pub async fn radar_matches(
 ) -> anyhow::Result<RadarMatches> {
     let cutoff = range.cutoff;
     let window = range.predicate();
+    let week = RadarWindow::new(24 * crate::config::MAX_JOB_DAYS, range.found);
     let like = format!("%{}%", f.q.to_lowercase());
     // An exact language query should find Golang in a description without
     // counting Google or Django as evidence of Go.
@@ -957,6 +981,7 @@ pub async fn radar_matches(
 
     let sql = format!(
         "SELECT id, source, status, tags, role, level, work_mode, region, verdict, missing,
+         fits_experience, COALESCE(({window}), 0) AS in_window,
          COALESCE((? = '' OR source = ?)
            AND (? = '' OR status = ?)
            AND (? = '' OR tier = ?)
@@ -970,12 +995,14 @@ pub async fn radar_matches(
            )) END
          {tag_clause}{role_clause}{level_clause}{mode_clause}{region_clause}{verdict_clause}{years_clause},
          0) AS matches_filters
-         FROM matching_candidates WHERE {window}
+         FROM ({SEARCH_INDEX}) WHERE {week_window}
          ORDER BY {order}",
+        week_window = week.predicate(),
         order = f.sort.clause(range.found)
     );
 
     let mut query = sqlx::query_as::<_, RadarIndexRow>(&sql)
+        .bind(cutoff)
         .bind(&f.source)
         .bind(&f.source)
         .bind(&f.status)
@@ -1013,7 +1040,7 @@ pub async fn radar_matches(
     }
 
     let mut tx = pool.begin().await?;
-    let index = query.bind(cutoff).fetch_all(&mut *tx).await?;
+    let index = query.bind(week.cutoff).fetch_all(&mut *tx).await?;
     let mut results = RadarMatches::default();
     let mut ids = Vec::new();
     for row in index {
@@ -1741,6 +1768,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["history", "new"]
         );
+        assert_eq!(page.weekly_matching, 5);
         assert_eq!(recent_count(pool, posted).await.unwrap(), 2);
         assert_eq!(
             page.sources.into_iter().collect::<Vec<_>>(),
@@ -1851,6 +1879,16 @@ mod tests {
             ["cpp", "go", "rust"]
         );
         assert_eq!(eligible(pool).await.unwrap().len(), 3);
+        let page = radar_matches(pool, window, &RadarFilter::default(), 1)
+            .await
+            .unwrap();
+        assert_eq!((page.weekly_matching, page.excluded_experience), (3, 3));
+        let focused = RadarFilter {
+            language: "Go".into(),
+            ..RadarFilter::default()
+        };
+        let page = radar_matches(pool, window, &focused, 1).await.unwrap();
+        assert_eq!((page.weekly_matching, page.excluded_experience), (1, 1));
         s.search.experience = crate::search::Experience::Stated;
         save_settings(pool, &s).await.unwrap();
         assert_eq!(recent_count(pool, window).await.unwrap(), 2);

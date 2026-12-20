@@ -17,6 +17,7 @@
 
 mod client;
 mod parse;
+mod scope;
 mod service;
 pub mod target;
 

@@ -23,6 +23,7 @@
 //! copies of the database, the scorer and the release engine, to solve a problem
 //! nobody has.
 
+pub mod amazon;
 pub mod ashby;
 pub mod common;
 pub mod greenhouse;

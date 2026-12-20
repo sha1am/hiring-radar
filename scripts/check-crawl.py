@@ -42,6 +42,8 @@ class Boards(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
     def do_GET(self):
+        if self.path.startswith("/amazon?"):
+            return self.reply({"jobs":[]})
         if self.path.startswith("/search?"):
             query = parse_qs(urlsplit(self.path).query)
             assert query["location"] == ["India"]
@@ -71,8 +73,25 @@ class Boards(BaseHTTPRequestHandler):
 
     def do_POST(self):
         tenant = self.path.split("/")[3]
-        offset = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["offset"]
+        query = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        offset, filters = query["offset"], query["appliedFacets"]
         PAGES[tenant, offset] += 1
+        if tenant == "busy":
+            return self.reply({}, 429)
+        if tenant in ("acme", "fallback"):
+            if offset == 0 and not filters:
+                group = dict(facetParameter="locationHierarchy1", values=[
+                    dict(descriptor="India", id="tenant-india"),
+                    dict(descriptor="Germany", id="tenant-germany")])
+                return self.reply(dict(total=2100, jobPostings=[None] + [
+                    listing(n, "Recruiter") for n in range(19)],
+                    facets=[dict(facetParameter="locationMainGroup", values=[group])]))
+            if tenant == "fallback":
+                if filters:
+                    return self.reply({}, 422)
+                assert offset == 20
+                return self.reply(dict(jobPostings=[]))
+            assert filters == {"locationHierarchy1": ["tenant-india"]}
         if tenant == "timeout":
             if PAGES[tenant, offset] == 1:
                 # Let the request actually hit the 15s server timeout.
@@ -103,13 +122,13 @@ def exercise(folder, boards):
     (folder / "config.toml").write_text((ROOT / "config.render.toml").read_text())
     (folder / "greenhouse.txt").write_text("northstar")
     (folder / "lever.txt").write_text("")
-    (folder / "workday.txt").write_text("acme:wd5:Jobs\nslow:wd5:Jobs\npartial:wd5:Jobs\ntimeout:wd5:Jobs\noverflow:wd5:Jobs")
+    (folder / "workday.txt").write_text("acme:wd5:Jobs\nslow:wd5:Jobs\npartial:wd5:Jobs\ntimeout:wd5:Jobs\noverflow:wd5:Jobs\nfallback:wd5:Jobs\nbusy:wd5:Jobs")
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
     origin = "http://" + addr
     env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_GREENHOUSE_BASE=boards,
-               RADAR_WORKDAY_BASE=boards, RADAR_LI_GUEST_BASE=boards + "/search",
+               RADAR_AMAZON_URL=boards + "/amazon", RADAR_WORKDAY_BASE=boards, RADAR_LI_GUEST_BASE=boards + "/search",
                RADAR_UI_DIR=str(ROOT / "frontend/dist"), RADAR_BIND=addr, RADAR_BASE_URL=origin,
                RADAR_ACCESS_SHA256=hashlib.sha256(KEY.encode()).hexdigest())
 
@@ -171,7 +190,12 @@ def exercise(folder, boards):
                     break
                 time.sleep(0.05)
             assert SLOW.is_set(), "fast Workday company was blocked by another company"
-            assert wd["fetched"] == 53 and wd["last_success"], wd
+            assert wd["fetched"] == 93 and wd["last_success"], wd
+            assert PAGES["busy", 0] == 1, "Workday Retry-After was lost across a restart"
+            assert PAGES["fallback", 20] == boot + 1
+            assert any("IN targeted" in n["text"] for n in wd["notes"])
+            assert any("global fallback" in n["text"] for n in wd["notes"])
+            assert any("skipped 1 unreadable" in n["text"] for n in wd["notes"])
             if boot == 0:
                 assert any("page 2" in n["text"] and "403" in n["text"] for n in wd["notes"])
             expected = 4 if boot == 0 else 6
@@ -236,6 +260,7 @@ def exercise(folder, boards):
                 headers["Content-Type"] = "application/json"
                 focused = request("/api/radar?time=found&language=C%2B%2B&limit=1")
                 assert focused["all_languages"] == 5
+                assert request("/api/radar?time=found")["excluded_experience"] == 1
                 assert focused["matching"] == focused["language_counts"]["C++"]
                 assert len(focused["items"]) == 1 and "C++" in focused["items"][0]["tags"]
                 assert focused["items"][0]["verdict"] == "stretch"

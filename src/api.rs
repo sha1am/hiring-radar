@@ -378,6 +378,8 @@ pub struct RadarPage {
     pub items: Vec<CardDto>,
     pub language_counts: HashMap<String, usize>,
     pub all_languages: usize,
+    pub weekly_matching: usize,
+    pub excluded_experience: usize,
     pub matching: usize,
     pub window_hours: i64,
     /// Rows in the window before filtering — the denominator for "12 of 340".
@@ -929,6 +931,8 @@ async fn radar_page(
         items: results.items.iter().map(CardDto::from).collect(),
         language_counts: results.language_counts,
         all_languages: results.all_languages,
+        weekly_matching: results.weekly_matching,
+        excluded_experience: results.excluded_experience,
         matching: results.matching,
         sort: filter.sort.as_str().to_string(),
         window_hours: window.hours,

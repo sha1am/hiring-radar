@@ -216,6 +216,13 @@ async fn main() -> anyhow::Result<()> {
     // the dashboard therefore takes effect on its next tick, with no restart.
     let sources: Vec<(Box<dyn JobSource>, u64)> = vec![
         (
+            Box::new(sources::amazon::Amazon::new(
+                http.clone(),
+                cfg.server.prune_after_days,
+            )),
+            cfg.crawl.target_search_secs.max(600),
+        ),
+        (
             Box::new(Ashby::new(
                 http.clone(),
                 pool.clone(),

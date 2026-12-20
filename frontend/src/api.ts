@@ -31,7 +31,7 @@ async function req<T>(path: string, init?: RequestInit): Promise<T> {
 /** The filters, as the query string the API expects. */
 export function toQuery(f: Filters): string {
   const p = new URLSearchParams()
-  p.set('hours', String(f.hours))
+  if (f.hours) p.set('hours', String(f.hours))
   if (f.limit !== 200) p.set('limit', String(f.limit))
   if (f.language) p.set('language', f.language)
   if (f.time === 'found') p.set('time', f.time)
