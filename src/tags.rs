@@ -142,6 +142,10 @@ const GO_COMPANIONS: &[&str] = &[
     "using go",
     "go programming",
     "go language",
+    "go or other programming languages",
+    "go or another programming language",
+    "languages such as go",
+    "languages like go",
     "go-based",
     "go is required",
     "go required",
@@ -183,6 +187,26 @@ pub fn extract(text: &str) -> Vec<String> {
         let list_item = hay
             .split([',', '/', '|', '(', ')', ':', ';', '.', '\n', '–', '—', '-'])
             .any(|part| part.trim() == "go");
+        // A final list item can include a conjunction ("Python, or Go")
+        // or a qualifier ("Java, Go or similar"). Require a neighboring
+        // language before accepting the extra words as part of a list.
+        let fields = hay.split([',', '/', '|']);
+        let language_list = go_word
+            && fields.clone().zip(fields.skip(1)).any(|(left, right)| {
+                let left = left.split_whitespace().next_back().unwrap_or("");
+                let right = right.trim();
+                let right = right
+                    .strip_prefix("or ")
+                    .or_else(|| right.strip_prefix("and "))
+                    .unwrap_or(right);
+                is_language(left)
+                    && (right == "go"
+                        || right.starts_with("go.")
+                        || right.starts_with("go)")
+                        || right.starts_with("go or similar")
+                        || right.starts_with("go or equivalent")
+                        || right.starts_with("go or other languages"))
+            });
         let alongside_tech = go_word
             && out.iter().any(|s| {
                 let name = s.to_lowercase();
@@ -191,7 +215,7 @@ pub fn extract(text: &str) -> Vec<String> {
                         || contains_word(&hay, &format!("{name} {word} go"))
                 })
             });
-        if go_word && (companion || list_item || alongside_tech) {
+        if go_word && (companion || list_item || language_list || alongside_tech) {
             out.push("Go".to_string());
         }
     }
@@ -366,6 +390,26 @@ mod tests {
             ["Kubernetes"]
         );
         assert!(extract("Engineer working with Go or Rust").contains(&"Go".into()));
+    }
+
+    #[test]
+    fn go_at_the_end_of_a_language_list_keeps_its_tag() {
+        for text in [
+            "Programming skills in C, C++, Python, Java, Go or other programming languages",
+            "Expertise in Python, Java, or Go.",
+            "Use Python, Go or similar languages",
+            "Languages like Go, Java and Python",
+        ] {
+            assert!(extract(text).contains(&"Go".into()), "{text}");
+        }
+        for text in [
+            "Experience with Python, go beyond the basics",
+            "Java, go to market",
+            "Python, go to the office",
+            "Java, ready to go",
+        ] {
+            assert!(!extract(text).contains(&"Go".into()), "{text}");
+        }
     }
 
     #[test]

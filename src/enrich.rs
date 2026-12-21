@@ -167,7 +167,13 @@ impl Facts {
         self.stack.retain(|t| !t.trim().is_empty());
         self.stack.sort();
         self.stack.dedup();
-        self.stack.truncate(20);
+        // A long list of cloud tools must not push Rust or Go off the
+        // search index simply because another tag sorts earlier.
+        if self.stack.len() > 20 {
+            self.stack.sort_by_key(|tag| !crate::tags::is_language(tag));
+            self.stack.truncate(20);
+            self.stack.sort();
+        }
     }
 
     /// Overlay `other` onto self, keeping self where `other` says nothing.
@@ -1450,6 +1456,16 @@ pub fn build_enricher(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn technology_limit_preserves_languages_in_verbose_job_descriptions() {
+        let mut f = Facts::default();
+        f.stack.extend((0..30).map(|n| format!("Cloud tool {n}")));
+        f.stack.extend(["C++".into(), "Go".into(), "Rust".into()]);
+        f.sanitize();
+        assert_eq!(f.stack.len(), 20);
+        assert_eq!(crate::tags::languages(&f.stack), ["C++", "Go", "Rust"]);
+    }
+
     #[test]
     fn years_uses_unicode_boundaries() {
         let text = format!("•{}5+ years", " ".repeat(20));

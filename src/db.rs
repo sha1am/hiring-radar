@@ -262,8 +262,49 @@ async fn backfill_search(pool: &SqlitePool) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
-    if version < 1 {
-        sqlx::query("PRAGMA user_version=1")
+    // Version zero rows were fully re-read above. On a version one
+    // database only add missing language tags. Never overwrite a previous
+    // assessment, a model's tags, application history or first-seen time.
+    if version == 1 {
+        let mut last_id = 0_i64;
+        loop {
+            let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
+                "SELECT id,title,body,tags FROM candidates WHERE id>? AND
+                 status NOT IN ('sent','applied','dismissed') AND
+                 (title LIKE '%go%' OR body LIKE '%go%' OR
+                  length(tags)-length(replace(tags,',',''))>=21)
+                 ORDER BY id LIMIT 64",
+            )
+            .bind(last_id)
+            .fetch_all(&mut *tx)
+            .await?;
+            if rows.is_empty() {
+                break;
+            }
+            for (id, title, body, stored) in rows {
+                last_id = id;
+                let mut tags = crate::tags::decode(stored.as_deref().unwrap_or_default());
+                let old_count = tags.len();
+                for language in
+                    crate::tags::languages(&crate::tags::extract(&format!("{title}\n{body}")))
+                {
+                    if !tags.contains(&language) {
+                        tags.push(language);
+                    }
+                }
+                if tags.len() != old_count {
+                    tags.sort();
+                    sqlx::query("UPDATE candidates SET tags=? WHERE id=?")
+                        .bind(crate::tags::encode(&tags))
+                        .bind(id)
+                        .execute(&mut *tx)
+                        .await?;
+                }
+            }
+        }
+    }
+    if version < 2 {
+        sqlx::query("PRAGMA user_version=2")
             .execute(&mut *tx)
             .await?;
     }
@@ -1698,6 +1739,34 @@ mod tests {
                 .unwrap(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn upgrades_language_index_without_reopening_or_redating_jobs() {
+        let (_serial, pool) = fixture().await;
+        for status in ["backfilled", "dismissed", "applied", "sent"] {
+            insert_at(pool, status, "Bengaluru", status).await;
+        }
+        sqlx::query("UPDATE candidates SET tags=',C++,Kafka,', body='C++, Java, Go or other programming languages', years_min=3, detected_at=123, posted_at=100, saved_at=CASE WHEN status='backfilled' THEN 150 END")
+            .execute(pool).await.unwrap();
+        sqlx::query("PRAGMA user_version=1")
+            .execute(pool)
+            .await
+            .unwrap();
+        backfill_search(pool).await.unwrap();
+        let rows = sqlx::query_as::<_, Candidate>("SELECT * FROM candidates ORDER BY id")
+            .fetch_all(pool)
+            .await
+            .unwrap();
+        assert_eq!(rows[0].tags.as_deref(), Some(",C++,Go,Java,Kafka,"));
+        assert_eq!(rows[0].detected_at, 123);
+        assert_eq!(rows[0].posted_at, Some(100));
+        assert_eq!(rows[0].saved_at, Some(150));
+        assert_eq!(rows[0].years_min, Some(3));
+        for row in &rows[1..] {
+            assert_eq!(row.tags.as_deref(), Some(",C++,Kafka,"));
+            assert_eq!(row.status, row.urn);
+        }
     }
 
     #[tokio::test]
