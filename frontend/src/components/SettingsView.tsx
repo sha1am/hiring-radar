@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import type { CompanyList, Settings } from '../types'
-import { getSettings, putSettings } from '../api'
+import type { Account, CompanyList, Settings } from '../types'
+import { getAccount, getSettings, putSettings, revokeAccess } from '../api'
 
 function Field({
   label,
@@ -285,6 +285,67 @@ function ResumeBlock({ s, reload }: { s: Settings; reload: () => void }) {
   )
 }
 
+function AccountBlock() {
+  const [account, setAccount] = useState<Account | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    getAccount().then(setAccount).catch((e) => setError(e.message))
+  }, [])
+  const shared = account?.shared
+  const revoke = async () => {
+    if (!account || !shared || busy) return
+    const who = shared.email ?? 'the invited account'
+    if (!window.confirm(`Revoke access for ${who}? This signs them out and prevents future sign-ins. You cannot undo this in Settings. All jobs and settings will stay on the dashboard.`)) return
+    setBusy(true)
+    setError('')
+    try {
+      await revokeAccess()
+      setAccount({ ...account, shared: { ...shared, revoked: true } })
+    } catch (e) {
+      setError(e instanceof Error ? e.message : 'Could not revoke access. Please retry.')
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Section title="Account">
+      {account?.email && (
+        <p className="break-all text-sm text-slate-200">
+          {account.email} <span className="ml-1 text-xs text-slate-400">· {account.role === 'owner' ? 'Owner' : 'Member'}</span>
+        </p>
+      )}
+      {account?.role === 'owner' && !account.email && (
+        <a className="text-sm text-sky-300 hover:underline" href="/auth/google/setup">
+          Manage Google sign-in
+        </a>
+      )}
+      {account?.role === 'member' && (
+        <p className="text-sm text-slate-400">Only the owner can manage sign-in access and send email.</p>
+      )}
+      {shared && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-3">
+          <div className="min-w-0 flex-1 basis-60 space-y-1">
+            <p className="break-all text-sm font-medium text-slate-200">{shared.email ?? 'Invited Google account'}</p>
+            <p role="status" className="text-xs leading-5 text-slate-400">
+              {shared.revoked ? 'Access revoked.' : shared.email
+                ? 'Can view and edit jobs, application history, the résumé and settings.'
+                : 'Waiting for first sign-in. The verified address will appear here.'}
+            </p>
+          </div>
+          {!shared.revoked && (
+            <button type="button" disabled={busy} onClick={revoke}
+              className="rounded-md px-3 py-2 text-sm text-rose-300 ring-1 ring-rose-400/30 hover:bg-rose-400/10 disabled:opacity-60">
+              {busy ? 'Revoking…' : 'Revoke access'}
+            </button>
+          )}
+        </div>
+      )}
+      {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
+    </Section>
+  )
+}
+
 export function SettingsPanel() {
   const [s, setS] = useState<Settings | null>(null)
   const [err, setErr] = useState<string | null>(null)
@@ -322,11 +383,7 @@ export function SettingsPanel() {
 
   return (
     <div className="space-y-4 pb-16">
-      <Section title="Account">
-        <a className="text-sm text-sky-300 hover:underline" href="/auth/google/setup">
-          Manage Google sign-in
-        </a>
-      </Section>
+      <AccountBlock />
       <Section title="First-hour phone alerts">
         <p className="text-sm leading-6 text-slate-400">
           Get a push for new matches with a timestamp in the last hour. Jobs meeting your score floor

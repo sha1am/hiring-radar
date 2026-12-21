@@ -144,6 +144,28 @@ The hosted and local databases have separate owner settings. For a local client
 register the exact local origin in Google Cloud. Keep the client available in
 Google Cloud after linking it. Removing it can lock you out.
 
+### Share the dashboard with one more Google account
+
+Both accounts use the same résumé, searches, settings, saved jobs, drafts and
+application history. Either person can edit them. Only the owner can manage
+sign-in, revoke access, access the storage provisioning key or send email.
+Sharing uses the existing crawler and database.
+
+Sharing is off unless the server config contains a `[server.google_share]`
+section with `owner` and `member` fingerprints. Each is the lowercase hex
+SHA-256 digest of the exact site origin (no trailing slash), Google Web client
+ID and lowercase Gmail address, joined by two newline characters with no
+trailing newline. The fingerprints keep literal addresses out of the config.
+Someone who knows a possible address can check it against the fingerprint.
+
+The owner must link Google first. The member then uses the same **Sign in
+with Google** button. The first successful sign-in binds the member's Google
+account ID in the private database. No invitation email is sent. The owner
+can see the verified address under **Settings → Account** after sign-in.
+**Revoke access** cancels a pending invitation or signs out the member and
+blocks future sign-ins. Revocation survives restarts and redeploys with the
+same configuration. It leaves all shared data and the owner's access intact.
+
 ### Render
 
 The Blueprint in `render.yaml` uses a single free Docker web service.

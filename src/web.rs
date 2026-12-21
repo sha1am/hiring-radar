@@ -101,7 +101,11 @@ fn dashboard(state: AppState) -> Router {
 
     let api = Router::new()
         .route("/events", get(events))
-        .route("/api/storage/public-key", get(crate::storage::public_key))
+        .route(
+            "/api/storage/public-key",
+            get(crate::storage::public_key)
+                .layer(axum::middleware::from_fn(crate::auth::require_owner)),
+        )
         .route(
             "/settings/resume",
             // A PDF resume comfortably exceeds axum's 2MB default.
@@ -156,9 +160,15 @@ binary directly. Set <code>RADAR_UI_DIR</code> if the bundle lives somewhere els
 /// me" is the only message that cannot be wrong.
 async fn events(
     State(st): State<AppState>,
+    axum::Extension(end): axum::Extension<crate::auth::SessionEnd>,
 ) -> Sse<impl futures::Stream<Item = Result<Event, Infallible>>> {
     let rx = st.events.subscribe();
-    let stream = BroadcastStream::new(rx).map(|_| Ok(Event::default().data("tick")));
+    let stream = BroadcastStream::new(rx)
+        .map(|_| Ok(Event::default().data("tick")))
+        .take_until(end.wait())
+        .chain(futures::stream::once(async {
+            Ok(Event::default().event("session-ended").data("signed out"))
+        }));
     Sse::new(stream).keep_alive(KeepAlive::default())
 }
 

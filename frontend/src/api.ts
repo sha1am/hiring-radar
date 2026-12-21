@@ -1,4 +1,4 @@
-import type { Bootstrap, Filters, LogEntry, OutboxPage, RadarPage, Search, SearchOptions, Settings, Status } from './types'
+import type { Account, Bootstrap, Filters, LogEntry, OutboxPage, RadarPage, Search, SearchOptions, Settings, Status } from './types'
 
 /// Every call goes through here so failures have one shape.
 ///
@@ -59,6 +59,8 @@ export const getSearch = () => req<SearchOptions>('/api/search')
 export const putSearch = (search: Search) =>
   req<SearchOptions>('/api/search', { method: 'PUT', body: JSON.stringify(search) })
 export const getSettings = () => req<Settings>('/api/settings')
+export const getAccount = () => req<Account>('/api/account')
+export const revokeAccess = () => req<{ revoked: boolean }>('/api/account/revoke', { method: 'POST' })
 
 /// Recent warnings and errors. `text` is rendered server-side so what lands in
 /// a bug report is formatted the same every time.

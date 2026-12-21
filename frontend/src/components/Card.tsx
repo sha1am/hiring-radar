@@ -300,7 +300,7 @@ export function RadarRow({ card, found, onChanged, languages }: {
 /// Nothing is ever sent without a click either way — a tool that mails
 /// strangers on your behalf while you sleep is one bad score from being
 /// mortifying.
-export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }) {
+export function Card({ card, onChanged, canSend }: { card: CardT; onChanged: () => void; canSend: boolean }) {
   const [subject, setSubject] = useState(card.draft_subject ?? '')
   const [body, setBody] = useState(card.draft_body ?? '')
   const [open, setOpen] = useState(false)
@@ -469,7 +469,7 @@ export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }
             className={`${inputClass} w-full font-mono leading-relaxed`}
           />
           <div className="flex items-center gap-2">
-            {byEmail ? (
+            {byEmail && canSend ? (
               <Button
                 tone="primary"
                 disabled={busy}
@@ -478,9 +478,6 @@ export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }
                 Send to {card.apply_target}
               </Button>
             ) : (
-              // Nothing to submit to: a DM gets pasted into LinkedIn, an
-              // external listing has its own form. So the draft is saved for
-              // copying, and you mark it applied once you actually have.
               <Button
                 tone="normal"
                 disabled={busy}
@@ -489,6 +486,7 @@ export function Card({ card, onChanged }: { card: CardT; onChanged: () => void }
                 Save draft
               </Button>
             )}
+            {byEmail && !canSend && <span className="text-xs text-slate-400">Only the owner can send email.</span>}
             {dirty && <span className="text-xs text-slate-400">unsaved changes</span>}
           </div>
         </div>

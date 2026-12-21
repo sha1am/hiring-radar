@@ -120,7 +120,16 @@ pub struct EmailCfg {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+pub struct GoogleShare {
+    /// SHA-256 fingerprints scoped to this origin and Google client.
+    pub owner: String,
+    pub member: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
 pub struct ServerCfg {
+    #[serde(default)]
+    pub google_share: Option<GoogleShare>,
     /// Enable only with a paired private backup Site that supports POST /probe.
     #[serde(default)]
     pub external_monitor: bool,

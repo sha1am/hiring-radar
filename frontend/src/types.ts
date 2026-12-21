@@ -183,7 +183,14 @@ export interface SearchOptions {
   profile: Settings['profile']
 }
 
+export interface Account {
+  role: 'owner' | 'member'
+  email: string | null
+  shared: { email: string | null; revoked: boolean } | null
+}
+
 export interface Bootstrap {
+  role: Account['role']
   saved: Card[]
   profile_years: number | null
   search: Search

@@ -29,6 +29,10 @@ export function useEvents(onTick: () => void, debounceMs = 400) {
       }, debounceMs)
     }
     es.onmessage = refresh
+    es.addEventListener('session-ended', () => {
+      es.close()
+      window.location.replace('/login')
+    })
     es.onopen = () => {
       if (connected) refresh() // catch up on events lost during a disconnect
       connected = true

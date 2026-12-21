@@ -60,6 +60,11 @@ prune_after_days = 7
 bind     = "0.0.0.0:8080"
 base_url = "https://example.invalid"
 
+# Match verified Google accounts only for this origin and OAuth client.
+[server.google_share]
+owner = "0e23a4f3270c4bb0c3b4a176690915807609b7582ab9d1af903990526987ad2c"
+member = "f43e632716620dd54f33b6fc8c2b220934416e9333ec1e5f92cfdc65ff2537e9"
+
 [llm]
 provider       = "none"
 base_url = "https://api.openai.com/v1"

@@ -30,6 +30,7 @@ jobs:
           }
           curl --fail --silent --show-error --max-time 90 --retry 2 "$HOST/healthz" --output /dev/null
           test "$(code login)" = 200
+          test "$(code api/account)" = 401
           test "$(code api/settings)" = 401
           test "$(code api/bootstrap)" = 401
           test "$(code events)" = 401

@@ -1,5 +1,5 @@
-//! Google Identity Services. Only the existing owner session can enroll an
-//! account. A signed token is bound to this site and this browser's login page.
+//! Google Identity Services. Only the owner can configure sign-in.
+//! Each signed token is bound to this site and this browser's login page.
 use super::*;
 use crate::storage::Backup;
 use anyhow::{ensure, Context};
@@ -12,9 +12,11 @@ const MAX_NONCE_AGE: u64 = 600;
 
 #[derive(Clone, sqlx::FromRow)]
 pub(super) struct Owner {
-    email: String,
-    client_id: String,
-    subject: Option<String>,
+    pub(super) email: String,
+    pub(super) client_id: String,
+    pub(super) subject: Option<String>,
+    #[sqlx(skip)]
+    pub(super) member: Option<sharing::Member>,
 }
 
 impl Owner {
@@ -48,7 +50,8 @@ impl Owner {
 }
 
 pub(super) struct Google {
-    pool: SqlitePool,
+    pub(super) pool: SqlitePool,
+    pub(super) invite: Option<crate::config::GoogleShare>,
     backup: Option<Arc<Backup>>,
     http: reqwest::Client,
     keys: AsyncMutex<KeyCache>,
@@ -65,6 +68,8 @@ impl Google {
     pub(super) async fn load(
         pool: SqlitePool,
         backup: Option<Arc<Backup>>,
+        invite: Option<crate::config::GoogleShare>,
+        origin: &str,
     ) -> anyhow::Result<(Self, Option<Owner>)> {
         sqlx::query(
             "CREATE TABLE IF NOT EXISTS google_owner (
@@ -74,7 +79,7 @@ impl Google {
         )
         .execute(&pool)
         .await?;
-        let owner = sqlx::query_as::<_, Owner>(
+        let mut owner = sqlx::query_as::<_, Owner>(
             "SELECT email,client_id,subject FROM google_owner WHERE id=1",
         )
         .fetch_optional(&pool)
@@ -87,15 +92,17 @@ impl Google {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
             .build()?;
-        Ok((
-            Self {
-                pool,
-                backup,
-                http,
-                keys: Default::default(),
-            },
-            owner,
-        ))
+        let google = Self {
+            pool,
+            backup,
+            invite,
+            http,
+            keys: Default::default(),
+        };
+        if let Some(owner) = owner.as_mut() {
+            owner.member = google.membership(origin, owner).await?;
+        }
+        Ok((google, owner))
     }
 
     async fn persist(&self, owner: &Owner) -> anyhow::Result<()> {
@@ -103,6 +110,10 @@ impl Google {
         sqlx::query("INSERT INTO google_owner(id,email,client_id,subject) VALUES (1,?,?,?)
             ON CONFLICT(id) DO UPDATE SET email=excluded.email,client_id=excluded.client_id,subject=excluded.subject")
             .bind(&owner.email).bind(&owner.client_id).bind(&owner.subject).execute(&self.pool).await?;
+        self.checkpoint().await
+    }
+
+    pub(super) async fn checkpoint(&self) -> anyhow::Result<()> {
         if let Some(backup) = &self.backup {
             backup.save(&self.pool).await?;
         }
@@ -172,7 +183,7 @@ fn verify(
     key: &DecodingKey,
     owner: &Owner,
     nonce: &str,
-) -> anyhow::Result<String> {
+) -> anyhow::Result<Claims> {
     let mut validation = Validation::new(Algorithm::RS256);
     validation.set_required_spec_claims(&["exp", "iss", "aud", "sub"]);
     validation.set_audience(&[&owner.client_id]);
@@ -190,15 +201,12 @@ fn verify(
         "wrong client"
     );
     ensure!(
-        claims.email_verified && claims.email.eq_ignore_ascii_case(&owner.email),
-        "wrong account"
+        claims.email_verified && claims.email.to_ascii_lowercase().ends_with("@gmail.com"),
+        "unverified Gmail"
     );
-    ensure!(
-        !claims.sub.is_empty() && owner.subject.as_ref().is_none_or(|s| s == &claims.sub),
-        "wrong subject"
-    );
+    ensure!(!claims.sub.is_empty(), "empty subject");
     ensure!(claims.nonce == nonce, "wrong browser");
-    Ok(claims.sub)
+    Ok(claims)
 }
 
 fn nonce_cookie(auth: &Auth) -> &'static str {
@@ -267,6 +275,14 @@ pub(super) fn login_page(
             if auth.secure { "; Secure" } else { "" }
         ));
         let button = include_str!("google-button.html")
+            .replace(
+                "{{message}}",
+                if owner.linked() && owner.member.as_ref().is_some_and(|m| !m.revoked) {
+                    "Use the owner or invited Google account to open this shared dashboard."
+                } else {
+                    "Choose your Google account to open your private job dashboard."
+                },
+            )
             .replace("{{client}}", &owner.client_id)
             .replace("{{nonce}}", &nonce);
         page = page.replace("<!--google-->", &button);
@@ -333,7 +349,7 @@ pub(super) async fn sign_in(
             &auth,
             Some(&config),
             false,
-            "Sign-in failed. Use the connected Google account and try again.",
+            "Sign-in failed. Use an approved Google account and try again.",
             StatusCode::UNAUTHORIZED,
         )
     };
@@ -356,7 +372,7 @@ pub(super) async fn sign_in(
     let Ok(key) = google.signing_key(&kid).await else {
         return error();
     };
-    let Ok(subject) = verify(&form.credential, &key, &config, nonce) else {
+    let Ok(claims) = verify(&form.credential, &key, &config, nonce) else {
         return error();
     };
 
@@ -364,30 +380,48 @@ pub(super) async fn sign_in(
     let Some(owner) = guard.as_mut() else {
         return error();
     };
-    if owner.client_id != config.client_id
-        || owner.email != config.email
-        || owner.subject.as_ref().is_some_and(|s| s != &subject)
-    {
+    if owner.client_id != config.client_id || owner.email != config.email {
         return StatusCode::CONFLICT.into_response();
     }
-    if !owner.linked() {
-        let mut bound = owner.clone();
-        bound.subject = Some(subject);
-        if google.persist(&bound).await.is_err() {
-            return login_page(
-                &auth,
-                Some(owner),
-                false,
-                "Could not back up your account. Please try again.",
-                StatusCode::SERVICE_UNAVAILABLE,
-            );
+    let unavailable = || {
+        login_page(
+            &auth,
+            Some(&config),
+            false,
+            "Could not back up your account. Please try again.",
+            StatusCode::SERVICE_UNAVAILABLE,
+        )
+    };
+    // Only a verified owner can complete enrollment and retire the access key.
+    // An invited account never takes the owner's slot, even on first sign-in.
+    let role = if claims.email.eq_ignore_ascii_case(&owner.email) {
+        if let Some(subject) = &owner.subject {
+            if subject != &claims.sub {
+                return error();
+            }
+        } else {
+            let mut bound = owner.clone();
+            bound.subject = Some(claims.sub);
+            if google.persist(&bound).await.is_err() {
+                return unavailable();
+            }
+            *owner = bound;
+            let mut sessions = auth.sessions.lock().unwrap();
+            sessions.active.clear();
+            sessions.nonces.clear();
         }
-        *owner = bound;
-        let mut sessions = auth.sessions.lock().unwrap();
-        sessions.active.clear();
-        sessions.nonces.clear();
-    }
-    let mut response = auth.start_session("/");
+        Role::Owner
+    } else {
+        match google
+            .admit_member(&auth.origin, owner, &claims.email, &claims.sub)
+            .await
+        {
+            Ok(true) => Role::Member,
+            Ok(false) => return error(),
+            Err(_) => return unavailable(),
+        }
+    };
+    let mut response = auth.start_session(role, "/");
     response.headers_mut().append(
         header::SET_COOKIE,
         HeaderValue::from_str(&format!(
@@ -432,10 +466,11 @@ pub(super) async fn setup(State(auth): State<Auth>, Form(input): Form<Setup>) ->
         return StatusCode::NOT_FOUND.into_response();
     };
     let mut guard = auth.owner.write().await;
-    let owner = Owner {
+    let mut owner = Owner {
         email: input.email.trim().to_ascii_lowercase(),
         client_id: input.client_id.trim().to_owned(),
         subject: None,
+        member: None,
     };
     if !owner.valid() {
         return (
@@ -451,6 +486,10 @@ pub(super) async fn setup(State(auth): State<Auth>, Form(input): Form<Setup>) ->
     }) {
         return StatusCode::CONFLICT.into_response();
     }
+    let Ok(member) = google.membership(&auth.origin, &owner).await else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    owner.member = member;
     if google.persist(&owner).await.is_err() {
         return (
             StatusCode::SERVICE_UNAVAILABLE,

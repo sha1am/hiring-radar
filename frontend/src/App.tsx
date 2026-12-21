@@ -100,7 +100,7 @@ function Banner({ status, go }: { status: Status; go: (v: View) => void }) {
   )
 }
 
-function QueueView({ queue, reload }: { queue: CardT[]; reload: () => void }) {
+function QueueView({ queue, reload, canSend }: { queue: CardT[]; reload: () => void; canSend: boolean }) {
   return (
     <section className="space-y-3">
       <Heading>Waiting on you</Heading>
@@ -112,7 +112,7 @@ function QueueView({ queue, reload }: { queue: CardT[]; reload: () => void }) {
       ) : (
         <div className="space-y-2">
           {queue.map((c) => (
-            <Card key={c.id} card={c} onChanged={reload} />
+            <Card key={c.id} card={c} onChanged={reload} canSend={canSend} />
           ))}
         </div>
       )}
@@ -318,10 +318,12 @@ function RadarView({
 
 function OutboxView({
   outbox,
+  canSend,
   reload,
   go,
 }: {
   outbox: OutboxPage
+  canSend: boolean
   reload: () => void
   go: (v: View) => void
 }) {
@@ -350,7 +352,7 @@ function OutboxView({
       ) : (
         <div className="space-y-2">
           {outbox.items.map((c) => (
-            <Card key={c.id} card={c} onChanged={reload} />
+            <Card key={c.id} card={c} onChanged={reload} canSend={canSend} />
           ))}
         </div>
       )}
@@ -473,9 +475,9 @@ export default function App() {
     ) : view === 'status' ? (
       <StatusPanel status={data.status} />
     ) : view === 'outbox' ? (
-      <OutboxView outbox={data.outbox} reload={reload} go={go} />
+      <OutboxView outbox={data.outbox} reload={reload} go={go} canSend={data.role === 'owner'} />
     ) : view === 'queue' ? (
-      <QueueView queue={data.queue} reload={reload} />
+      <QueueView queue={data.queue} reload={reload} canSend={data.role === 'owner'} />
     ) : (
       <RadarView
         search={data.search}
@@ -493,6 +495,11 @@ export default function App() {
 
   return shell(
     <>
+      {data.role === 'member' && (
+        <p className="mb-4 rounded-lg bg-sky-400/5 px-3 py-2 text-xs leading-5 text-sky-200 ring-1 ring-sky-400/20">
+          <strong>Shared dashboard.</strong> Changes to jobs, the résumé and settings apply to both accounts.
+        </p>
+      )}
       {stale && (
         <p className="mb-5 rounded-lg bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 ring-1 ring-rose-500/20">
           Can’t refresh Radar ({error}). <button onClick={() => void reload()} className="underline">Try again</button>

@@ -40,7 +40,10 @@ pub fn routes() -> Router<AppState> {
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/candidate/:id/description", get(description))
         .route("/api/candidate/:id/saved", put(save_job))
-        .route("/api/candidate/:id/send", post(send))
+        .route(
+            "/api/candidate/:id/send",
+            post(send).layer(axum::middleware::from_fn(crate::auth::require_owner)),
+        )
         .route("/api/candidate/:id/dismiss", post(dismiss))
         .route("/api/radar/dismiss", post(dismiss_visible))
         .route("/api/candidate/:id/applied", post(applied))
@@ -503,6 +506,7 @@ pub struct SettingsDto {
 
 #[derive(Serialize, Debug)]
 pub struct Bootstrap {
+    pub role: crate::auth::Role,
     pub search: crate::search::Search,
     pub saved: Vec<CardDto>,
     pub profile_years: Option<i64>,
@@ -528,11 +532,13 @@ pub struct OutboxPage {
 /// them and arrives consistent with itself.
 async fn bootstrap(
     State(st): State<AppState>,
+    axum::Extension(role): axum::Extension<crate::auth::Role>,
     Query(q): Query<HashMap<String, String>>,
 ) -> Result<impl IntoResponse, StatusCode> {
     let live = st.settings().await;
     let window = radar_window(&q, &live);
     Ok(Json(Bootstrap {
+        role,
         search: live.search.clone(),
         saved: db::saved(&st.pool)
             .await

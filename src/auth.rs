@@ -1,15 +1,17 @@
-//! Single-owner login. The verifier is the SHA-256 of a random 256-bit key,
+//! Owner login and optional, explicitly shared Google access.
+//! The verifier is the SHA-256 of a random 256-bit key,
 //! never a user-selected password. Sessions are revoked on logout or restart.
 mod google;
 #[cfg(test)]
 mod google_tests;
+mod sharing;
 use axum::{
     extract::{DefaultBodyLimit, Request, State},
     http::{header, HeaderMap, HeaderValue, Method, StatusCode},
     middleware::{self, Next},
     response::{Html, IntoResponse, Redirect, Response},
     routing::{get, post},
-    Form, Router,
+    Extension, Form, Router,
 };
 use rand::{rngs::OsRng, RngCore};
 use serde::Deserialize;
@@ -25,9 +27,35 @@ const LIFETIME: u64 = 24 * 60 * 60;
 const MAX_SESSIONS: usize = 16;
 const LOGIN: &str = include_str!("login.html");
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    Owner,
+    Member,
+}
+
+struct Session {
+    until: Instant,
+    role: Role,
+    // Dropping the session also disconnects any open event streams.
+    end: tokio::sync::watch::Sender<()>,
+}
+
+#[derive(Clone)]
+pub struct SessionEnd {
+    until: Instant,
+    end: tokio::sync::watch::Receiver<()>,
+}
+
+impl SessionEnd {
+    pub async fn wait(mut self) {
+        let _ = tokio::time::timeout_at(self.until.into(), self.end.changed()).await;
+    }
+}
+
 #[derive(Default)]
 struct Sessions {
-    active: HashMap<String, Instant>,
+    active: HashMap<String, Session>,
     nonces: HashMap<String, Instant>,
     failures: u32,
     retry_at: Option<Instant>,
@@ -86,8 +114,9 @@ impl Auth {
         mut self,
         pool: sqlx::SqlitePool,
         backup: Option<Arc<crate::storage::Backup>>,
+        invite: Option<crate::config::GoogleShare>,
     ) -> anyhow::Result<Self> {
-        let (google, owner) = google::Google::load(pool, backup).await?;
+        let (google, owner) = google::Google::load(pool, backup, invite, &self.origin).await?;
         self.google = Some(Arc::new(google));
         self.owner = Arc::new(tokio::sync::RwLock::new(owner));
         Ok(self)
@@ -118,6 +147,9 @@ impl Auth {
                         "/auth/google/setup",
                         get(google::setup_page).post(google::setup),
                     )
+                    .route("/api/account/revoke", post(sharing::revoke))
+                    .route_layer(middleware::from_fn(require_owner))
+                    .route("/api/account", get(sharing::account))
                     .layer(DefaultBodyLimit::max(1024))
                     .with_state(self.clone()),
             )
@@ -198,16 +230,34 @@ async fn browser_policy(State(auth): State<Auth>, request: Request, next: Next) 
     response
 }
 
-async fn require_login(State(auth): State<Auth>, request: Request, next: Next) -> Response {
-    let valid = auth.token(request.headers()).is_some_and(|token| {
-        auth.sessions
-            .lock()
-            .unwrap()
-            .active
-            .get(token)
-            .is_some_and(|end| *end > Instant::now())
+pub async fn require_owner(
+    Extension(role): Extension<Role>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if role != Role::Owner {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(request).await
+}
+
+async fn require_login(State(auth): State<Auth>, mut request: Request, next: Next) -> Response {
+    let session = auth.token(request.headers()).and_then(|token| {
+        let sessions = auth.sessions.lock().unwrap();
+        let session = sessions.active.get(token)?;
+        (session.until > Instant::now()).then(|| {
+            (
+                session.role,
+                SessionEnd {
+                    until: session.until,
+                    end: session.end.subscribe(),
+                },
+            )
+        })
     });
-    if valid {
+    if let Some((role, end)) = session {
+        request.extensions_mut().insert(role);
+        request.extensions_mut().insert(end);
         return next.run(request).await;
     }
     if request.uri().path() == "/auth/google/setup" && request.method() == Method::GET {
@@ -262,16 +312,20 @@ async fn login(State(auth): State<Auth>, Form(form): Form<Login>) -> Response {
     sessions.failures = 0;
     sessions.retry_at = None;
     drop(sessions);
-    auth.start_session(if setup { "/auth/google/setup" } else { "/" })
+    auth.start_session(Role::Owner, if setup { "/auth/google/setup" } else { "/" })
 }
 
 impl Auth {
-    fn start_session(&self, location: &str) -> Response {
+    fn start_session(&self, role: Role, location: &str) -> Response {
         let now = Instant::now();
         let mut sessions = self.sessions.lock().unwrap();
-        sessions.active.retain(|_, until| *until > now);
-        if sessions.active.len() >= MAX_SESSIONS {
-            if let Some((key, _)) = sessions.active.iter().min_by_key(|(_, end)| **end) {
+        sessions.active.retain(|_, session| session.until > now);
+        let same_role = sessions
+            .active
+            .iter()
+            .filter(|(_, session)| session.role == role);
+        if same_role.clone().count() >= MAX_SESSIONS {
+            if let Some((key, _)) = same_role.min_by_key(|(_, session)| session.until) {
                 let oldest = key.clone();
                 sessions.active.remove(&oldest);
             }
@@ -279,9 +333,14 @@ impl Auth {
         let mut bytes = [0u8; 32];
         OsRng.fill_bytes(&mut bytes);
         let token = blake3::Hash::from(bytes).to_hex().to_string();
-        sessions
-            .active
-            .insert(token.clone(), now + Duration::from_secs(LIFETIME));
+        sessions.active.insert(
+            token.clone(),
+            Session {
+                until: now + Duration::from_secs(LIFETIME),
+                role,
+                end: tokio::sync::watch::channel(()).0,
+            },
+        );
         self.redirect(&token, LIFETIME, location)
     }
 }

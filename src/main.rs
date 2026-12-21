@@ -69,7 +69,13 @@ async fn main() -> anyhow::Result<()> {
     let pool = db::connect(&format!("sqlite:{db_path}?mode=rwc")).await?;
     let keep = cfg.server.prune_after_days * 86_400;
     db::prune_candidates(&pool, keep).await?;
-    let auth = auth.with_google(pool.clone(), backup.clone()).await?;
+    let auth = auth
+        .with_google(
+            pool.clone(),
+            backup.clone(),
+            cfg.server.google_share.clone(),
+        )
+        .await?;
     tracing::info!(db = %db_path, "database ready");
 
     let http = reqwest::Client::builder()
