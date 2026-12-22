@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import type { Facet, Filters as F, SortKey } from '../types'
+import type { Facet, Filters as F, RadarPage, SortKey } from '../types'
 import { emptyFilters } from '../types'
 import { useDebounced } from '../hooks'
 import { Segmented, inputClass, languageLabel } from '../ui'
@@ -118,6 +118,53 @@ function ChipRow({
   )
 }
 
+function MatchCounts({ counts, total, excluded, dismissed, editSearch }: {
+  counts: RadarPage['breakdown']
+  total: number
+  excluded: number
+  dismissed: boolean
+  editSearch: () => void
+}) {
+  const stages: [string, number][] = [
+    [dismissed ? 'Dismissed in the 7-day list' : 'Retained over 7 days, excluding dismissed jobs', counts.retained],
+    ['After country selection', counts.in_country],
+    ['After language selection', counts.in_language],
+    ['In this time window', counts.in_window],
+    ['After other Radar filters', total + excluded],
+    ['After experience filter', total],
+  ]
+  return (
+    <details className="text-xs text-slate-400">
+      <summary className="cursor-pointer select-none hover:text-sky-200">
+        <span className="font-medium text-sky-300">How filters affect results</span>
+        {counts.nearby > 0 && <span> · {counts.nearby} extra {counts.nearby === 1 ? 'match' : 'matches'} with ±2 years</span>}
+        {excluded > 0 && <span> · {excluded} hidden by experience</span>}
+      </summary>
+      <div className="mt-2 rounded-lg border border-slate-800 bg-slate-900/50 p-3">
+        <div className="mb-2 flex items-center justify-between gap-2 text-[11px] uppercase tracking-wide">
+          <span>Filter</span><span>Jobs left</span>
+        </div>
+        <dl className="space-y-1.5">
+          {stages.map(([label, left], i) => {
+            const removed = i ? stages[i - 1][1] - left : 0
+            return (
+              <div key={label} className="flex items-baseline justify-between gap-2 last:border-t last:border-slate-700 last:pt-2 last:font-semibold last:text-sky-200">
+                <dt>{label}</dt>
+                <dd className="flex shrink-0 gap-2 tabular-nums">
+                  {removed > 0 && <span className="text-slate-400">−{removed}</span>}
+                  <span className="min-w-10 text-right text-slate-100">{left}</span>
+                </dd>
+              </div>
+            )
+          })}
+        </dl>
+        <p className="mt-3 leading-5">Counts start with jobs saved by the crawler. Each row applies one more filter.</p>
+        <button onClick={editSearch} className="mt-1 text-sky-300 hover:underline">Review search →</button>
+      </div>
+    </details>
+  )
+}
+
 /// The filter bar.
 ///
 /// One line stays visible — window, search, ordering — and everything else
@@ -146,6 +193,7 @@ export function FilterBar({
   shown,
   total,
   weeklyTotal,
+  breakdown,
   excludedExperience,
   editSearch,
   dismissible,
@@ -168,6 +216,7 @@ export function FilterBar({
   shown: number
   total: number
   weeklyTotal: number
+  breakdown: RadarPage['breakdown']
   excludedExperience: number
   editSearch: () => void
   /// Dismiss everything currently listed. Returns how many rows went.
@@ -341,21 +390,20 @@ export function FilterBar({
                   className={`${inputClass} w-16`}
                 />
               </label>
-              {/* Phrased as what you have, not what the job wants — you know
-                  your own number, and a listing stating no years passes either
-                  way rather than being filtered out for how it was written. */}
               <label
                 className="flex items-center gap-1.5 text-xs text-slate-500"
-                title="Hides roles asking for more experience than you have"
+                title="Adds a temporary experience filter alongside your saved search"
               >
                 I have
                 <input
                   type="number"
+                  min={0}
+                  max={50}
                   value={filters.yrsHave}
                   onChange={(e) => set({ yrsHave: e.target.value })}
                   className={`${inputClass} w-14`}
                 />
-                yrs
+                yrs (±2)
               </label>
             </div>
           </div>
@@ -378,11 +426,8 @@ export function FilterBar({
         </div>
         <Segmented options={SORTS} value={filters.sort} onChange={(sort) => set({ sort })} />
       </div>
-      {!updating && excludedExperience > 0 && (
-        <button onClick={editSearch} className="block text-left text-xs text-slate-400 hover:text-sky-300">
-          Your experience filter hides {excludedExperience} {excludedExperience === 1 ? 'job' : 'jobs'} in this window. <span className="text-sky-300">Review search</span>
-        </button>
-      )}
+      {!updating && <MatchCounts counts={breakdown} total={total} excluded={excludedExperience}
+        dismissed={filters.status === 'dismissed'} editSearch={editSearch} />}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs leading-5 text-slate-400">
         <span className="flex-1 basis-44">
           {filters.time === 'found' ? 'First seen in this window. Jobs may be older.'

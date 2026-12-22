@@ -452,7 +452,7 @@ export function SettingsPanel() {
         />
         <Field
           label="Your experience, in years"
-          hint="The single biggest lever on the score. Typed rather than guessed from your resume, because you know it exactly — and a posting asking for four more years than you have is a reach however well the stack matches."
+          hint="This overrides the estimate from your résumé. Search allows two years on either side. Scores still use the years you enter."
         >
           <input
             type="number"

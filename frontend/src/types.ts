@@ -93,6 +93,13 @@ export interface Facet {
 }
 
 export interface RadarPage {
+  breakdown: {
+    retained: number
+    in_country: number
+    in_language: number
+    in_window: number
+    nearby: number
+  }
   language_counts: Record<string, number>
   all_languages: number
   weekly_matching: number
@@ -175,7 +182,10 @@ export interface Search {
   languages: string[]
 }
 
+export type ExperienceBand = { min: number; max: number }
+
 export interface SearchOptions {
+  experience_band: ExperienceBand | null
   search: Search
   countries: [string, string][]
   languages: string[]
@@ -190,6 +200,7 @@ export interface Account {
 }
 
 export interface Bootstrap {
+  experience_band: ExperienceBand | null
   role: Account['role']
   saved: Card[]
   profile_years: number | null

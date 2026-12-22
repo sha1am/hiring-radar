@@ -23,6 +23,11 @@ DETAILS = []
 SLOW = threading.Event()
 
 
+class BoardServer(ThreadingHTTPServer):
+    # Several sources start together. Loopback also skips production pacing.
+    request_queue_size = 64
+
+
 def listing(number, title="Senior Backend Engineer"):
     return dict(title=title, externalPath=f"/job/Bengaluru/R{number}",
                 locationsText="Bengaluru, India", postedOn="Posted Today",
@@ -104,6 +109,10 @@ class Boards(BaseHTTPRequestHandler):
         if tenant == "overflow":
             return self.reply({"jobPostings": [listing(n) for n in range(200, 210)]})
         if tenant == "partial":
+            if offset == 0 and PAGES[tenant, offset] == 1:
+                # Drop the connection before headers. Retry this page once.
+                self.close_connection = True
+                return
             if offset:
                 if PAGES[tenant, offset] == 1:
                     return self.reply({}, 403)
@@ -221,6 +230,7 @@ def exercise(folder, boards):
                                          WHERE c.company='Overflow' AND c.detected_at!=s.first_seen""").fetchone()[0] == 0
             if boot == 0:
                 assert PAGES["timeout", 0] == 2
+                assert PAGES["partial", 0] == 2
                 assert PAGES["partial", 20] == 1 and PAGES["acme", 20] == 2
                 calls = [p for p in DETAILS if "/acme/" in p]
                 assert len(calls) <= 8 and calls[0].endswith("/R99"), calls
@@ -256,18 +266,23 @@ def exercise(folder, boards):
                 search = request("/api/search")
                 assert search["profile"]["years"] == 3 and search["profile"]["role_months"]["Go"] == 36
                 assert "Rust" not in search["profile"]["employment_stack"]
-                assert len(request("/api/radar?time=found")["items"]) == 5
+                assert search["experience_band"] == {"min": 1, "max": 5}
+                page = request("/api/radar?time=found")
+                assert len(page["items"]) == 6 and page["breakdown"]["nearby"] == 1
+                assert page["excluded_experience"] == 0
+                assert request("/api/radar?time=found&yrs_have=3")["matching"] == 6
+                four = next(r for r in page["items"] if r["company"] == "Northstar")
+                assert four["years"] == "4+ yrs" and four["verdict"] != "apply"
                 headers["Content-Type"] = "application/json"
                 focused = request("/api/radar?time=found&language=C%2B%2B&limit=1")
-                assert focused["all_languages"] == 5
-                assert request("/api/radar?time=found")["excluded_experience"] == 1
+                assert focused["all_languages"] == 6
                 assert focused["matching"] == focused["language_counts"]["C++"]
                 assert len(focused["items"]) == 1 and "C++" in focused["items"][0]["tags"]
                 assert focused["items"][0]["verdict"] == "stretch"
                 assert "no experience range" in focused["items"][0]["reason"]
                 request("/api/search", json.dumps(dict(defaults, experience="stated")))
                 stated = request("/api/radar?time=found")["items"]
-                assert len(stated) == 2 and all(r["company"] == "Overflow" for r in stated)
+                assert len(stated) == 3 and {r["company"] for r in stated} == {"Northstar", "Overflow"}
                 request("/api/search", json.dumps(dict(defaults, experience="all")))
                 assert len(request("/api/radar?time=found")["items"]) == 6
                 request("/api/settings/resume/clear", "{}")
@@ -283,7 +298,7 @@ def exercise(folder, boards):
 
 
 if __name__ == "__main__":
-    with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Boards) as httpd:
+    with tempfile.TemporaryDirectory() as tmp, BoardServer(("127.0.0.1", 0), Boards) as httpd:
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         try:
             exercise(Path(tmp), f"http://127.0.0.1:{httpd.server_port}")

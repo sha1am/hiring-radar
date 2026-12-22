@@ -4,23 +4,27 @@ use sqlx::SqlitePool;
 use std::collections::{BTreeSet, HashMap};
 use std::str::FromStr;
 
-// Keep a single definition of the saved search for delivery, the dashboard
-// and the count of roles excluded by the experience preference.
-const SEARCH_INDEX: &str = "SELECT c.*, NOT EXISTS (
-               SELECT 1 FROM search_filters WHERE kind IN ('profile','stated')
-               AND (c.years_min > CAST(value AS INTEGER) OR c.years_max < CAST(value AS INTEGER)
-                  OR (c.years_min IS NULL AND c.years_max IS NULL AND (
-                     kind='stated' OR (c.level IN ('principal','staff','manager') AND CAST(value AS INTEGER)<5)
-                     OR (c.level='intern' AND CAST(value AS INTEGER)>=2)
-                  )))
-           ) AS fits_experience
-         FROM candidates c
-         WHERE (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
-                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
-                           AND instr(c.countries, ','||value||',') > 0))
-           AND (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='language')
-                OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
-                           AND instr(c.tags, ','||value||',') > 0))";
+// The saved search is shared by Radar, delivery and the count breakdown.
+// A positive gap is the distance to the nearest end of the advertised
+// range. NULL denotes an unstated requirement disallowed by the search.
+const SEARCH_INDEX: &str = "SELECT c.*,
+          (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
+           OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
+                      AND instr(c.countries, ','||value||',') > 0)) AS in_country,
+          (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='language')
+           OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
+                      AND instr(c.tags, ','||value||',') > 0)) AS in_language,
+          CASE
+            WHEN profile.years IS NULL THEN 0
+            WHEN c.years_min IS NULL AND c.years_max IS NULL AND (
+                profile.mode='stated' OR (c.level IN ('principal','staff','manager') AND profile.years<5)
+                OR (c.level='intern' AND profile.years>=2)
+            ) THEN NULL
+            ELSE max(0, coalesce(c.years_min - profile.years,0), coalesce(profile.years - c.years_max,0))
+          END AS experience_gap
+        FROM candidates c
+        LEFT JOIN (SELECT kind AS mode, CAST(value AS INTEGER) AS years
+                   FROM search_filters WHERE kind IN ('profile','stated') LIMIT 1) profile ON true";
 
 const SCHEMA: &[&str] = &[
     "CREATE TABLE IF NOT EXISTS candidates (
@@ -216,7 +220,9 @@ pub async fn connect(url: &str) -> anyhow::Result<SqlitePool> {
         .execute(&mut *tx)
         .await?;
     sqlx::query(&format!(
-        "CREATE VIEW matching_candidates AS SELECT * FROM ({SEARCH_INDEX}) WHERE fits_experience"
+        "CREATE VIEW matching_candidates AS SELECT * FROM ({SEARCH_INDEX})
+         WHERE in_country AND in_language AND experience_gap <= {}",
+        crate::search::EXPERIENCE_MARGIN
     ))
     .execute(&mut *tx)
     .await?;
@@ -849,8 +855,20 @@ pub async fn recent_filtered(
     Ok(radar_matches(pool, range, f, limit).await?.items)
 }
 
+/// Counts before pagination. Each stage is a subset of the preceding stage.
+/// The weekly base uses the same dismissed/active scope as the result list.
+#[derive(Default, serde::Serialize, Debug)]
+pub struct RadarBreakdown {
+    pub retained: usize,
+    pub in_country: usize,
+    pub in_language: usize,
+    pub in_window: usize,
+    pub nearby: usize,
+}
+
 #[derive(Default)]
 pub struct RadarMatches {
+    pub breakdown: RadarBreakdown,
     pub items: Vec<Candidate>,
     pub language_counts: HashMap<String, usize>,
     pub all_languages: usize,
@@ -883,7 +901,7 @@ struct RadarIndexRow {
     missing: Option<String>,
     matches_filters: bool,
     in_window: bool,
-    fits_experience: bool,
+    experience_gap: Option<i64>,
 }
 
 impl RadarMatches {
@@ -891,13 +909,18 @@ impl RadarMatches {
     /// Language counts include all matches for the other controls. The advanced
     /// choices stay available when narrowing to a specific role or technology.
     fn include(&mut self, row: RadarIndexRow, f: &RadarFilter) -> bool {
-        if row.in_window && row.fits_experience {
+        let fits_experience = row
+            .experience_gap
+            .is_some_and(|gap| gap <= crate::search::EXPERIENCE_MARGIN);
+        if row.in_window && fits_experience {
             self.statuses.insert(row.status.clone());
             self.sources.insert(row.source);
         }
         if (row.status == "dismissed") != (f.status == "dismissed") {
             return false;
         }
+        self.breakdown.in_language += 1;
+        self.breakdown.in_window += usize::from(row.in_window);
         let tags = row
             .tags
             .as_deref()
@@ -907,13 +930,16 @@ impl RadarMatches {
             .collect::<BTreeSet<_>>();
         let focused = f.language.is_empty() || tags.contains(f.language.as_str());
         if focused && row.matches_filters {
-            if row.fits_experience {
+            if fits_experience {
                 self.weekly_matching += 1;
+                if row.in_window && row.experience_gap.is_some_and(|gap| gap > 0) {
+                    self.breakdown.nearby += 1;
+                }
             } else if row.in_window {
                 self.excluded_experience += 1;
             }
         }
-        if !row.in_window || !row.fits_experience {
+        if !row.in_window || !fits_experience {
             return false;
         }
         self.total_in_window += 1;
@@ -959,7 +985,7 @@ impl RadarMatches {
     }
 }
 
-/// One scan of the retained week for all facets and totals. Filter in SQL
+/// Scan the retained week for all facets and totals. Filter in SQL
 /// before limiting, then load descriptions only for the displayed page.
 pub async fn radar_matches(
     pool: &SqlitePool,
@@ -1022,7 +1048,7 @@ pub async fn radar_matches(
 
     let sql = format!(
         "SELECT id, source, status, tags, role, level, work_mode, region, verdict, missing,
-         fits_experience, COALESCE(({window}), 0) AS in_window,
+         experience_gap, COALESCE(({window}), 0) AS in_window,
          COALESCE((? = '' OR source = ?)
            AND (? = '' OR status = ?)
            AND (? = '' OR tier = ?)
@@ -1036,7 +1062,7 @@ pub async fn radar_matches(
            )) END
          {tag_clause}{role_clause}{level_clause}{mode_clause}{region_clause}{verdict_clause}{years_clause},
          0) AS matches_filters
-         FROM ({SEARCH_INDEX}) WHERE {week_window}
+         FROM ({SEARCH_INDEX}) WHERE in_country AND in_language AND {week_window}
          ORDER BY {order}",
         week_window = week.predicate(),
         order = f.sort.clause(range.found)
@@ -1081,8 +1107,21 @@ pub async fn radar_matches(
     }
 
     let mut tx = pool.begin().await?;
+    // Count before the saved country and language restrictions without
+    // transferring every unrelated job. Keep both reads in one snapshot.
+    let (retained, in_country): (i64, i64) = sqlx::query_as(&format!(
+        "SELECT count(*), count(*) FILTER (WHERE in_country)
+         FROM ({SEARCH_INDEX}) WHERE {} AND (status='dismissed')=?",
+        week.predicate()
+    ))
+    .bind(week.cutoff)
+    .bind(f.status == "dismissed")
+    .fetch_one(&mut *tx)
+    .await?;
     let index = query.bind(week.cutoff).fetch_all(&mut *tx).await?;
     let mut results = RadarMatches::default();
+    results.breakdown.retained = retained as usize;
+    results.breakdown.in_country = in_country as usize;
     let mut ids = Vec::new();
     for row in index {
         let id = row.id;
@@ -1924,6 +1963,9 @@ mod tests {
             ("cpp", "C++", None, None, "mid"),
             ("above", "Go", Some(5), None, "senior"),
             ("below", "C++", Some(0), Some(1), "junior"),
+            ("four", "Rust", Some(4), Some(6), "senior"),
+            ("six", "Go", Some(6), None, "senior"),
+            ("zero", "C++", None, Some(0), "junior"),
             ("staff", "Rust", None, None, "staff"),
             ("other", "Java", Some(3), None, "mid"),
         ] {
@@ -1945,28 +1987,90 @@ mod tests {
             .unwrap();
         assert_eq!(
             rows.iter().map(|r| r.urn.as_str()).collect::<Vec<_>>(),
-            ["cpp", "go", "rust"]
+            ["four", "below", "above", "cpp", "go", "rust"]
         );
-        assert_eq!(eligible(pool).await.unwrap().len(), 3);
+        assert_eq!(eligible(pool).await.unwrap().len(), 6);
         let page = radar_matches(pool, window, &RadarFilter::default(), 1)
             .await
             .unwrap();
-        assert_eq!((page.weekly_matching, page.excluded_experience), (3, 3));
+        assert_eq!((page.weekly_matching, page.excluded_experience), (6, 3));
+        assert_eq!(page.breakdown.nearby, 3);
+        assert_eq!(page.items.len(), 1);
         let focused = RadarFilter {
             language: "Go".into(),
             ..RadarFilter::default()
         };
         let page = radar_matches(pool, window, &focused, 1).await.unwrap();
-        assert_eq!((page.weekly_matching, page.excluded_experience), (1, 1));
+        assert_eq!((page.weekly_matching, page.excluded_experience), (2, 1));
+        assert_eq!(page.breakdown.nearby, 1);
         s.search.experience = crate::search::Experience::Stated;
         save_settings(pool, &s).await.unwrap();
-        assert_eq!(recent_count(pool, window).await.unwrap(), 2);
-        s.years_experience = Some(5);
+        assert_eq!(recent_count(pool, window).await.unwrap(), 5);
+        s.years_experience = Some(7);
         save_settings(pool, &s).await.unwrap();
-        assert_eq!(recent_count(pool, window).await.unwrap(), 2);
+        assert_eq!(recent_count(pool, window).await.unwrap(), 4);
         s.search.experience = crate::search::Experience::All;
         save_settings(pool, &s).await.unwrap();
-        assert_eq!(recent_count(pool, window).await.unwrap(), 6);
+        assert_eq!(recent_count(pool, window).await.unwrap(), 9);
+        let all = radar_matches(pool, window, &RadarFilter::default(), 1)
+            .await
+            .unwrap();
+        assert_eq!((all.breakdown.nearby, all.excluded_experience), (0, 0));
+    }
+
+    #[tokio::test]
+    async fn counts_follow_filters_and_exclude_old_or_dismissed_jobs_before_pagination() {
+        let (_serial, pool) = fixture().await;
+        let mut s = india_only();
+        s.search = crate::search::Search::india();
+        s.years_experience = Some(3);
+        save_settings(pool, &s).await.unwrap();
+        for (key, location, tags, age_hours, years) in [
+            ("abroad", "London, UK", ",Go,", 1, 3),
+            ("language", "Pune", ",Java,", 1, 3),
+            ("outside", "Pune", ",Rust,", 48, 4),
+            ("unfocused", "Pune", ",C++,", 1, 4),
+            ("hidden", "Pune", ",Go,", 1, 6),
+            ("visible", "Pune", ",Go,Rust,", 1, 4),
+            ("dismissed", "Pune", ",Go,", 1, 4),
+            ("expired", "Pune", ",Go,", 192, 3),
+        ] {
+            let status = if key == "dismissed" { key } else { "scored" };
+            insert_at(pool, key, location, status).await;
+            sqlx::query("UPDATE candidates SET tags=?, years_min=?, posted_at=unixepoch()-?*3600 WHERE urn=?")
+                .bind(tags).bind(years).bind(age_hours).bind(key).execute(pool).await.unwrap();
+        }
+        let window = RadarWindow::new(24, false);
+        let mut filter = RadarFilter {
+            language: "Go".into(),
+            ..Default::default()
+        };
+        let page = radar_matches(pool, window, &filter, 1).await.unwrap();
+        let counts = page.breakdown;
+        assert_eq!(
+            (
+                counts.retained,
+                counts.in_country,
+                counts.in_language,
+                counts.in_window
+            ),
+            (6, 5, 4, 3)
+        );
+        assert_eq!(
+            (page.matching, page.excluded_experience, counts.nearby),
+            (1, 1, 1)
+        );
+        assert_eq!(page.items[0].urn, "visible");
+        filter.status = "dismissed".into();
+        let dismissed = radar_matches(pool, window, &filter, 1).await.unwrap();
+        assert_eq!((dismissed.breakdown.retained, dismissed.matching), (1, 1));
+        filter.status.clear();
+        filter.language.clear();
+        let all = radar_matches(pool, window, &filter, 1).await.unwrap();
+        assert_eq!(
+            (all.matching, all.weekly_matching, all.breakdown.nearby),
+            (2, 3, 2)
+        );
     }
 
     #[tokio::test]

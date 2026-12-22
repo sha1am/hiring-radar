@@ -216,15 +216,18 @@ impl Status {
             .fold(0.0, f64::max)
     }
 
-    /// Targets that explicitly did not deliver.
-    pub fn failing_targets(&self) -> Vec<String> {
+    /// Whole-source errors and individual board failures from the latest scans.
+    fn failures(&self) -> impl Iterator<Item = (&str, &str)> {
         self.sources
-            .values()
-            .filter(|s| s.enabled)
-            .flat_map(|s| s.notes.iter())
-            .filter(|n| !n.ok)
-            .map(|n| n.text.clone())
-            .collect()
+            .iter()
+            .filter(|(_, s)| s.enabled)
+            .flat_map(|(name, s)| {
+                s.last_error
+                    .as_deref()
+                    .into_iter()
+                    .chain(s.notes.iter().filter(|n| !n.ok).map(|n| n.text.as_str()))
+                    .map(move |text| (name.as_str(), text))
+            })
     }
 }
 
@@ -248,40 +251,43 @@ pub fn diagnosis(st: &Status, floor: f64, rows_in_window: i64) -> (Level, String
         );
     }
 
-    let failing = st.failing_targets();
-    if !failing.is_empty() && st.total_fetched() == 0 {
-        // Only offer a source's hint when that source is actually what failed.
-        // Appending one unconditionally sent people to check board tokens when
-        // the real message was about a missing LinkedIn queryId — a diagnosis
-        // panel that points at the wrong subsystem is worse than one that says
-        // nothing.
-        let failing_source = |name: &str| {
-            st.sources
-                .get(name)
-                .map(|s| s.enabled && s.notes.iter().any(|n| !n.ok))
-                .unwrap_or(false)
-        };
-        let hint = if failing_source("greenhouse") {
-            " A wrong board token returns 404 and looks exactly like an empty \
-             board — check companies/greenhouse.txt."
-        } else if failing_source("workday") {
-            " A 404 there means the tenant or site name is wrong — open the \
-             company's careers page and paste the URL into companies/workday.txt."
-        } else {
-            ""
+    // The database survives a restart. No fetches since startup doesn't
+    // mean the board is empty or that every target failed.
+    let mut failures = st.failures();
+    if let Some((source, detail)) = failures.next() {
+        if st.total_fetched() > 0 {
+            return (
+                Level::Warn,
+                "Some boards returned incomplete results.".into(),
+            );
+        }
+        if rows_in_window > 0 {
+            return (
+                Level::Error,
+                "Scans hit errors and returned no postings. Earlier matches are still available."
+                    .into(),
+            );
+        }
+        if failures.next().is_some() || detail.chars().count() > 160 {
+            return (
+                Level::Error,
+                "Scans hit errors and returned no postings. See Status for details by source."
+                    .into(),
+            );
+        }
+        // Keep a single actionable error inline. Status lists all details.
+        let hint = match source {
+            "greenhouse" if detail.contains("404") => {
+                " Check the board token in companies/greenhouse.txt."
+            }
+            "workday" if detail.contains("404") => {
+                " Check the tenant and site name in companies/workday.txt."
+            }
+            _ => "",
         };
         return (
             Level::Error,
-            format!(
-                "Every target failed, so nothing has been crawled: {}.{hint}",
-                failing.join("; ")
-            ),
-        );
-    }
-    if !failing.is_empty() {
-        return (
-            Level::Warn,
-            format!("Some targets are failing: {}.", failing.join("; ")),
+            format!("No postings fetched. {detail}.{hint}"),
         );
     }
 
@@ -421,6 +427,40 @@ mod tests {
         assert_eq!(lvl, Level::Error);
         assert!(msg.contains("404"), "{msg}");
         assert!(msg.contains("token"), "{msg}");
+    }
+
+    #[test]
+    fn failed_scan_distinguishes_earlier_matches_from_new_fetches() {
+        let mut s = Status::new();
+        let mut g = src(true);
+        g.last_run = Some(now());
+        g.last_error = Some("connection timed out".into());
+        s.sources.insert("greenhouse".into(), g);
+        let (level, msg) = diagnosis(&s, 55.0, 5);
+        assert_eq!(level, Level::Error);
+        assert!(msg.contains("Earlier matches"), "{msg}");
+        let (_, empty) = diagnosis(&s, 55.0, 0);
+        assert!(empty.contains("timed out"), "{empty}");
+        assert!(!empty.contains("token"));
+    }
+
+    #[test]
+    fn many_board_failures_leave_the_details_in_status() {
+        let mut s = Status::new();
+        let mut g = src(true);
+        g.last_run = Some(now());
+        g.notes = (0..90)
+            .map(|i| crate::sources::Note {
+                ok: false,
+                text: format!("Board {i} timed out"),
+            })
+            .collect();
+        s.sources.insert("greenhouse".into(), g);
+        let (level, msg) = diagnosis(&s, 55.0, 0);
+        assert_eq!(level, Level::Error);
+        assert!(msg.contains("Status") && msg.len() < 120, "{msg}");
+        s.sources.get_mut("greenhouse").unwrap().total_fetched = 3;
+        assert_eq!(diagnosis(&s, 55.0, 0).0, Level::Warn);
     }
 
     #[test]

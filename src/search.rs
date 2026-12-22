@@ -3,6 +3,29 @@
 use crate::settings::Query;
 use serde::{Deserialize, Serialize};
 
+/// How far outside the advertised range a profile can be for discovery.
+/// Assessment still uses the applicant's actual experience.
+pub const EXPERIENCE_MARGIN: i64 = 2;
+
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct ExperienceBand {
+    pub min: i64,
+    pub max: i64,
+}
+
+impl ExperienceBand {
+    pub fn around(years: i64) -> Self {
+        Self {
+            min: (years - EXPERIENCE_MARGIN).max(0),
+            max: years + EXPERIENCE_MARGIN,
+        }
+    }
+
+    pub fn overlaps(self, min: Option<i64>, max: Option<i64>) -> bool {
+        min.is_none_or(|n| n <= self.max) && max.is_none_or(|n| n >= self.min)
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Search {
@@ -101,6 +124,18 @@ impl Search {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn experience_band_includes_both_edges_and_stops_at_zero() {
+        let band = ExperienceBand::around(3);
+        assert_eq!((band.min, band.max), (1, 5));
+        assert!(band.overlaps(Some(1), Some(2)));
+        assert!(band.overlaps(Some(5), Some(8)));
+        assert!(!band.overlaps(None, Some(0)));
+        assert!(!band.overlaps(Some(6), None));
+        let starter = ExperienceBand::around(0);
+        assert_eq!((starter.min, starter.max), (0, 2));
+    }
 
     #[test]
     fn defaults_cover_all_three_india_queries_without_spending_extra_calls() {

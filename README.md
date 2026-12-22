@@ -42,12 +42,15 @@ language. Remote jobs need a country or recognized place. Clear a group to
 remove its search restriction. The corresponding older location or stack rules
 in Settings then apply. Changing Search keeps the retained jobs available.
 
-**Match my experience** compares the stated minimum and maximum with your
-years in Settings or the years calculated from your résumé. A three-year
-profile can match a 2–4 year role or a 3+ year role. Jobs without a number
-stay visible with a “Years not stated” label, except for clear seniority
-mismatches. Choose **Only matching stated requirements** to hide those
-listings too, or **All experience levels** to review all retained matches.
+**Match my experience** allows two years on either side of your experience
+in Settings or the estimate from your résumé. A three-year profile searches
+for requirements overlapping **1–5 years**. This includes 1–2, 4+, 5+ and
+5–8 years. A 6+ minimum falls outside the window. Jobs without a number
+stay visible except for clear seniority mismatches. Choose **Stated
+requirements only** to hide those listings too, or **All experience levels**
+to review all retained matches. The temporary **I have** filter in Radar uses
+the same two-year margin and applies alongside your saved search.
+Scoring still compares the job with your actual experience.
 If a job is above your résumé level and gives no experience range, it can
 score at most **Stretch**. A stated range that includes your experience can
 still earn **Strong fit**. Jobs outside the range cannot earn Strong fit.
@@ -469,9 +472,12 @@ them in for what is actually on screen and persists them, which happens once.
 
 Radar opens on the window saved in Settings unless a bookmark specifies
 another duration. The weekly shortcut shows how many matches you would see
-over seven days with the same filters. The experience count shows openings
-in the selected window that meet your other filters but fall outside the
-experience setting. Use **Review search** to inspect that preference.
+over seven days with the same filters. Expand **How filters affect results**
+to see how many retained jobs remain after each filter and how many the
+two-year margin added. Counts cover the entire result set before pagination.
+The starting count excludes dismissed jobs unless you are viewing them.
+**Status** shows what each source fetched and what the crawler discarded
+before storage.
 
 Filters apply before pagination. Text searches cover titles, companies,
 locations and matched résumé terms. An exact language query uses technology

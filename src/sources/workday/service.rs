@@ -437,7 +437,7 @@ fn detail_priority(
             || history.is_some_and(|h| h.stored));
     let plausible_years = years.is_none_or(|y| {
         let (lo, hi) = crate::enrich::years(&title);
-        lo.is_none_or(|n| n <= y) && hi.is_none_or(|n| y <= n)
+        crate::search::ExperienceBand::around(y).overlaps(lo, hi)
     });
     DetailPriority {
         eligible,
@@ -470,6 +470,9 @@ mod tests {
             detail_priority(&p, &s, focused, None, None, Some(3))
         };
         let target = rank("Software Engineer", "Pune", false);
+        assert!(rank("C++ Software Engineer, 4-6 years", "Pune", false) > target);
+        assert!(rank("Golang Engineer, 5+ years", "Pune", false).plausible_years);
+        assert!(!rank("Golang Engineer, 6+ years", "Pune", false).plausible_years);
         assert!(target > rank("C++ Software Engineer, 7-9 years", "Pune", false));
         assert!(target > rank("Manufacturing Engineer", "Pune", false));
         assert!(rank("Rust Engineer, 2-4 years", "3 Locations", true) > target);

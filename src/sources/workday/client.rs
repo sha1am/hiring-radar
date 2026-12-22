@@ -128,7 +128,9 @@ impl FetchError {
     }
 
     fn transport(error: reqwest::Error) -> Self {
-        if error.is_timeout() || error.is_connect() || error.is_body() {
+        // A connection dropped before the response headers arrives as a
+        // request error. Keep HTTP refusals and JSON decoding errors terminal.
+        if error.is_timeout() || error.is_request() || error.is_connect() || error.is_body() {
             Self::Transient(brief(&error))
         } else {
             Self::Stop(format!("unreadable response — {}", brief(&error)))

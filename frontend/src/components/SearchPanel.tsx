@@ -1,16 +1,16 @@
 import { useEffect, useState } from 'react'
 import { getSearch, putSearch } from '../api'
 import type { View } from '../hooks'
-import type { Search, SearchOptions } from '../types'
+import type { ExperienceBand, Search, SearchOptions } from '../types'
 import { Skeleton, inputClass, languageLabel } from '../ui'
 
 const names = new Intl.DisplayNames(['en'], { type: 'region' })
 
-export function searchLabel(search: Search, years?: number | null) {
+export function searchLabel(search: Search, band: ExperienceBand | null) {
   const countries = search.countries.map((code) => names.of(code)).join(', ') || 'All countries'
   const languages = search.languages.map(languageLabel).join(', ') || 'All languages'
-  const experience = years == null || search.experience === 'all' ? '' :
-    ` · ${years} yrs${search.experience === 'stated' ? ' (stated)' : ''}`
+  const experience = !band || search.experience === 'all' ? '' :
+    ` · ${band.min}–${band.max} yrs${search.experience === 'stated' ? ' (stated)' : ''}`
   return `${countries} · ${languages}${experience}`
 }
 
@@ -107,6 +107,7 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
   const countries = [...options.countries].sort((a, b) =>
     Number(b[0] === 'IN') - Number(a[0] === 'IN') || selectedFirst(options.search.countries)(a, b))
   const profile = options.profile
+  const band = options.experience_band
   return (
     <section className="space-y-4">
       <div>
@@ -127,15 +128,17 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
           <select id="experience-mode" value={draft.experience}
             onChange={(e) => setDraft({ ...draft, experience: e.target.value as Search['experience'] })}
             className={`${inputClass} mt-2 block w-full sm:max-w-sm`}>
-            <option value="profile">Match my experience</option>
-            <option value="stated">Only matching stated requirements</option>
+            <option value="profile">Match my experience (±2 years)</option>
+            <option value="stated">Stated requirements only (±2 years)</option>
             <option value="all">All experience levels</option>
           </select>
           <p className="mt-2 text-xs leading-5 text-slate-400">
             {draft.experience === 'all' ? 'Keep every experience level in the results.'
-              : profile.years === null ? 'Set your years of experience or upload a résumé in Settings to enable this filter.'
-              : draft.experience === 'stated' ? 'Only show jobs with a stated experience range or minimum that fits your years.'
-              : 'Show jobs that fit your years. Include listings with no stated range unless the title clearly falls outside your level.'}
+              : !band ? 'Set your years of experience or upload a résumé in Settings to enable this filter.'
+              : <>Show jobs whose requirements overlap <strong className="text-sky-200">{band.min}–{band.max} years</strong>.
+                {' '}Scores use your actual experience.
+                {draft.experience === 'stated' ? ' Hide jobs without a stated requirement.'
+                  : ' Include jobs without a stated requirement unless the title clearly falls outside your level.'}</>}
           </p>
         </div>
       </fieldset>
@@ -163,7 +166,7 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
       </div>
       {error && <p role="alert" className="text-sm text-rose-300">{error}</p>}
       <div className="sticky bottom-0 flex items-center justify-between gap-3 border-t border-slate-800 bg-slate-950 py-4">
-        <p className="truncate text-xs text-slate-300">{searchLabel(draft, profile.years)}</p>
+        <p className="truncate text-xs text-slate-300">{searchLabel(draft, band)}</p>
         <button onClick={save} disabled={saving} className="shrink-0 rounded-lg bg-sky-400 px-4 py-2 text-sm font-semibold text-slate-950 hover:bg-sky-300 disabled:opacity-60">
           {saving ? 'Saving…' : 'Save search'}
         </button>

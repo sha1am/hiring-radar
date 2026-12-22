@@ -76,7 +76,6 @@ function Nav({ view, go, counts, level }: {
 /// one you have should not require navigating.
 function Banner({ status, go }: { status: Status; go: (v: View) => void }) {
   if (status.level === 'ok') return null
-  const partial = status.level === 'warn' && status.sources.some((s) => s.enabled && s.notes.some((n) => !n.ok))
   const tone =
     status.level === 'error'
       ? 'bg-rose-500/10 text-rose-200 ring-rose-500/20'
@@ -88,13 +87,7 @@ function Banner({ status, go }: { status: Status; go: (v: View) => void }) {
       onClick={() => go('status')}
       className={`mb-5 flex w-full items-center gap-3 rounded-lg px-3 py-2.5 text-left text-xs leading-relaxed ring-1 ${tone}`}
     >
-      {/* Clamped: this message lists every failing target, and with four
-          sources down it filled a phone screen before the board began. The
-          Status tab has all of it, per source, which is where you go to act on
-          it anyway. */}
-      <span className="line-clamp-2 flex-1">
-        {partial ? 'Some boards returned incomplete results.' : status.message}
-      </span>
+      <span className="line-clamp-2 flex-1">{status.message}</span>
       <span className="shrink-0 whitespace-nowrap opacity-60">Details →</span>
     </button>
   )
@@ -153,7 +146,7 @@ function SavedView({ saved, languages, onChanged, go }: {
 
 function RadarView({
   search,
-  years,
+  band,
   editSearch,
   openStatus,
   radar,
@@ -164,7 +157,7 @@ function RadarView({
   onChanged,
 }: {
   search: Bootstrap['search']
-  years: number | null
+  band: Bootstrap['experience_band']
   editSearch: () => void
   openStatus: () => void
   radar: RadarPage
@@ -194,7 +187,7 @@ function RadarView({
         )}
       </div>
       <button onClick={editSearch} className="flex max-w-full items-center gap-2 text-left text-xs text-slate-300 hover:text-sky-200">
-        <span className="truncate">{searchLabel(search, years)}</span>
+        <span className="truncate">{searchLabel(search, band)}</span>
         <span className="shrink-0 text-sky-300">Edit search →</span>
       </button>
       {boards.filter((s) => s.rate_limited).map((s) => (
@@ -220,6 +213,7 @@ function RadarView({
         shown={radar.items.length}
         total={radar.matching}
         weeklyTotal={radar.weekly_matching}
+        breakdown={radar.breakdown}
         excludedExperience={radar.excluded_experience}
         editSearch={editSearch}
         dismissible={radar.items.filter((c) => !c.saved && !['applied', 'sent', 'dismissed'].includes(c.status)).map((c) => c.id)}
@@ -481,7 +475,7 @@ export default function App() {
     ) : (
       <RadarView
         search={data.search}
-        years={data.profile_years}
+        band={data.experience_band}
         editSearch={() => go('search')}
         openStatus={() => go('status')}
         radar={data.radar}

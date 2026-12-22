@@ -378,6 +378,7 @@ pub struct Facet {
 
 #[derive(Serialize, Debug)]
 pub struct RadarPage {
+    pub breakdown: db::RadarBreakdown,
     pub items: Vec<CardDto>,
     pub language_counts: HashMap<String, usize>,
     pub all_languages: usize,
@@ -506,6 +507,7 @@ pub struct SettingsDto {
 
 #[derive(Serialize, Debug)]
 pub struct Bootstrap {
+    pub experience_band: Option<crate::search::ExperienceBand>,
     pub role: crate::auth::Role,
     pub search: crate::search::Search,
     pub saved: Vec<CardDto>,
@@ -537,7 +539,9 @@ async fn bootstrap(
 ) -> Result<impl IntoResponse, StatusCode> {
     let live = st.settings().await;
     let window = radar_window(&q, &live);
+    let profile_years = st.profile().await.years;
     Ok(Json(Bootstrap {
+        experience_band: profile_years.map(crate::search::ExperienceBand::around),
         role,
         search: live.search.clone(),
         saved: db::saved(&st.pool)
@@ -546,7 +550,7 @@ async fn bootstrap(
             .iter()
             .map(CardDto::from)
             .collect(),
-        profile_years: st.profile().await.years,
+        profile_years,
         status: status_dto(&st, window).await,
         queue: db::active(&st.pool)
             .await
@@ -596,12 +600,14 @@ async fn status(
 
 async fn get_search(State(st): State<AppState>) -> impl IntoResponse {
     let live = st.settings().await;
+    let profile = st.profile().await;
     Json(serde_json::json!({
         "search": live.search,
         "countries": crate::geo::countries(),
         "languages": crate::tags::LANGUAGES,
         "has_resume": live.has_resume(),
-        "profile": st.profile().await.as_ref()
+        "profile": profile.as_ref(),
+        "experience_band": profile.years.map(crate::search::ExperienceBand::around)
     }))
 }
 
@@ -886,7 +892,8 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
             .map(str::to_lowercase)
             .collect()
     };
-    let num = |k: &str| get(k).parse::<i64>().ok().filter(|n| (0..=40).contains(n));
+    let num = |k: &str| get(k).parse::<i64>().ok().filter(|n| (0..=50).contains(n));
+    let band = num("yrs_have").map(crate::search::ExperienceBand::around);
 
     db::RadarFilter {
         language: crate::tags::language_label(&get("language"))
@@ -908,10 +915,9 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
         work_modes: list("modes"),
         regions: list("regions"),
         verdicts: list("verdicts"),
-        // "I have N years" -> show me anything asking for at most N.
-        years_max_wanted: num("yrs_have"),
-        // "at least N years of seniority" -> anything whose ceiling reaches N.
-        years_min_wanted: num("yrs_min"),
+        // Bookmarked "I have N years" searches use the same tolerance as Search.
+        years_max_wanted: band.map(|b| b.max),
+        years_min_wanted: num("yrs_min").max(band.map(|b| b.min)),
         sort: db::Sort::parse(&get("sort")),
     }
 }
@@ -934,6 +940,7 @@ async fn radar_page(
     gaps.truncate(8);
 
     Ok(RadarPage {
+        breakdown: results.breakdown,
         items: results.items.iter().map(CardDto::from).collect(),
         language_counts: results.language_counts,
         all_languages: results.all_languages,
@@ -1197,7 +1204,8 @@ mod tests {
         ]);
         let f = filter_from(&q);
         assert_eq!(f.roles, vec!["backend", "sre"]);
-        assert_eq!(f.years_max_wanted, Some(5));
+        assert_eq!(f.years_max_wanted, Some(7));
+        assert_eq!(f.years_min_wanted, Some(3));
     }
 
     #[test]
