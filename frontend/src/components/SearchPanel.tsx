@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { getSearch, putSearch } from '../api'
 import type { View } from '../hooks'
 import type { ExperienceBand, Search, SearchOptions } from '../types'
-import { Skeleton, inputClass, languageLabel } from '../ui'
+import { Skeleton, inputClass, languageLabel, individualLanguages } from '../ui'
 
 const names = new Intl.DisplayNames(['en'], { type: 'region' })
 
@@ -152,7 +152,7 @@ export function SearchPanel({ onSaved, go }: { onSaved: () => Promise<void>; go:
             <p>{[profile.roles.join(', '), profile.years !== null && `${profile.years} years of experience`,
               `${profile.stack.length} technologies`].filter(Boolean).join(' · ')}</p>
             <div className="flex flex-wrap gap-2">
-              {draft.languages.map((v) => (
+              {individualLanguages(draft.languages).map((v) => (
                 <span key={v} className="rounded-md bg-slate-900 px-2 py-1">
                   <span className="text-slate-200">{languageLabel(v)}</span> · {profile.employment_stack.includes(v)
                     ? 'Work experience' : profile.project_stack.includes(v) ? 'Projects'

@@ -14,6 +14,7 @@ use futures::{stream, StreamExt};
 use sqlx::SqlitePool;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicI64, Ordering};
 
 /// One discovery page and up to nine additional pages per employer.
 const MAX_PAGES: usize = 10;
@@ -24,12 +25,16 @@ const DETAIL_BUDGET: usize = 8;
 pub struct Workday {
     client: Client,
     pool: SqlitePool,
+    full_interval: i64,
+    next_full: AtomicI64,
 }
 
 impl Workday {
-    pub fn new(http: reqwest::Client, pool: SqlitePool) -> Self {
+    pub fn new(http: reqwest::Client, pool: SqlitePool, interval: u64) -> Self {
         Self {
             client: Client::new(http),
+            full_interval: interval.min(i64::MAX as u64) as i64,
+            next_full: AtomicI64::new(0),
             pool,
         }
     }
@@ -67,6 +72,11 @@ impl JobSource for Workday {
         }
 
         let now = crate::model::now();
+        let full = now >= self.next_full.load(Ordering::Relaxed);
+        let page_limit = if full { MAX_PAGES } else { 3 };
+        if !full {
+            out.info("Checking recent Workday listings between full scans");
+        }
 
         let years = if s.search.experience == crate::search::Experience::All {
             None
@@ -97,7 +107,10 @@ impl JobSource for Workday {
                                 retry_time(cooldowns[&t.tenant])
                             ));
                         }
-                        Ok(t) => self.crawl_target(&t, s, now, years, seen, &mut batch).await,
+                        Ok(t) => {
+                            self.crawl_target(&t, s, page_limit, years, seen, &mut batch)
+                                .await
+                        }
                         Err(why) => batch.fail(format!("{entry}: {why}")),
                     }
                     batch
@@ -106,6 +119,12 @@ impl JobSource for Workday {
             .buffer_unordered(4);
         while let Some(batch) = responses.next().await {
             batches.send(batch).await?;
+        }
+        if full {
+            self.next_full.store(
+                crate::model::now().saturating_add(self.full_interval),
+                Ordering::Relaxed,
+            );
         }
 
         Ok(out)
@@ -142,11 +161,12 @@ impl Workday {
         &self,
         t: &Target,
         settings: &Settings,
-        now: i64,
-        years: Option<i64>,
+        page_limit: usize,
+        years: Option<f64>,
         seen: &HashMap<String, DetailHistory>,
         out: &mut Fetched,
     ) {
+        let now = crate::model::now();
         let days = settings.workday_lookback_days.max(1);
         let cutoff = now.saturating_sub(days.saturating_mul(86_400));
         let company = parse::company_for(t);
@@ -160,7 +180,7 @@ impl Workday {
         let mut interrupted = false;
         let mut rejected = false;
         let mut skipped = 0;
-        for page in 0..MAX_PAGES {
+        for page in 0..page_limit {
             let response = self.client.page(t, offset, scope.as_ref()).await;
             // An empty or unsupported initial filter must not discard the
             // remaining global pages. Never try a fallback after a block.
@@ -193,12 +213,13 @@ impl Workday {
                 }
             };
             pages += 1;
+            let listed_at = crate::model::now();
             out.scanned += batch.job_postings.len();
             let short = batch.job_postings.len() < PAGE_SIZE;
             let focused = scope.is_some();
             if page == 0
                 && !short
-                && (batch.total <= 0 || batch.total > (MAX_PAGES * PAGE_SIZE) as i64)
+                && (batch.total <= 0 || batch.total > (page_limit * PAGE_SIZE) as i64)
             {
                 scope = Scope::discover(&batch.facets, &settings.search.countries);
             }
@@ -239,6 +260,9 @@ impl Workday {
                 if history.is_some() && !rank.eligible {
                     continue;
                 }
+                if history.is_none() {
+                    out.listed_at.entry(key.clone()).or_insert(listed_at);
+                }
                 pending.push((rank, key, p, history));
             }
             // The reported total can collapse to zero on page two.
@@ -252,7 +276,7 @@ impl Workday {
             } else {
                 offset + PAGE_SIZE
             };
-            truncated = page + 1 == MAX_PAGES;
+            truncated = page + 1 == page_limit;
         }
 
         // Spend the limited detail requests on relevant jobs across all pages.
@@ -360,6 +384,8 @@ struct DetailPriority {
     in_country: bool,
     plausible_years: bool,
     explicit_language: bool,
+    sde2: bool,
+    meets_years: bool,
     unseen: bool,
     target_role: bool,
     software: bool,
@@ -375,7 +401,7 @@ fn detail_priority(
     focused: bool,
     history: Option<DetailHistory>,
     posted: Option<i64>,
-    years: Option<i64>,
+    years: Option<f64>,
 ) -> DetailPriority {
     let title = p.title.as_deref().unwrap_or_default().to_lowercase();
     let target = settings
@@ -409,11 +435,7 @@ fn detail_priority(
     let eligible_location =
         settings.search.countries.is_empty() || in_country || multiple || countries.is_empty();
     let languages = crate::tags::extract(&title);
-    let explicit_language = settings
-        .search
-        .languages
-        .iter()
-        .any(|l| languages.contains(l));
+    let explicit_language = settings.search.matches_language(&languages);
     let software = [
         "software",
         "firmware",
@@ -435,15 +457,19 @@ fn detail_priority(
             || software
             || crate::enrich::engineering_title(&title)
             || history.is_some_and(|h| h.stored));
-    let plausible_years = years.is_none_or(|y| {
-        let (lo, hi) = crate::enrich::years(&title);
-        crate::search::ExperienceBand::around(y).overlaps(lo, hi)
-    });
+    let (lo, hi) = crate::enrich::years(&title);
+    let plausible_years =
+        years.is_none_or(|y| crate::search::ExperienceBand::around(y).overlaps(lo, hi));
+    let meets_years = (target || software || explicit_language)
+        && years
+            .is_some_and(|y| lo.is_some_and(|v| v as f64 <= y) && hi.is_none_or(|v| v as f64 >= y));
     DetailPriority {
         eligible,
         in_country,
         plausible_years,
         explicit_language,
+        sde2: crate::enrich::sde2_title(&title),
+        meets_years,
         unseen: history.is_none(),
         target_role: target,
         software,
@@ -467,9 +493,11 @@ mod tests {
                 "title":title,"locationsText":location
             }))
             .unwrap();
-            detail_priority(&p, &s, focused, None, None, Some(3))
+            detail_priority(&p, &s, focused, None, None, Some(3.5))
         };
         let target = rank("Software Engineer", "Pune", false);
+        assert!(rank("SDE-2", "Pune", false) > target);
+        assert!(rank("Software Engineer 2-4 years", "Pune", false) > target);
         assert!(rank("C++ Software Engineer, 4-6 years", "Pune", false) > target);
         assert!(rank("Golang Engineer, 5+ years", "Pune", false).plausible_years);
         assert!(!rank("Golang Engineer, 6+ years", "Pune", false).plausible_years);

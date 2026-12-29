@@ -26,6 +26,12 @@ const TECH: &[(&str, &str)] = &[
     ("scala", "Scala"),
     ("typescript", "TypeScript"),
     ("javascript", "JavaScript"),
+    ("c89", "C"),
+    ("c90", "C"),
+    ("c99", "C"),
+    ("c11", "C"),
+    ("c17", "C"),
+    ("c23", "C"),
     ("c++", "C++"),
     ("cpp", "C++"),
     ("c++11", "C++"),
@@ -159,6 +165,105 @@ const GO_COMPANIONS: &[&str] = &[
     "go apis",
 ];
 
+/// A standalone C needs programming context. A word boundary alone also
+/// matches C#, C++, Objective-C, C-level executives and Series C funding.
+fn mentions_c(hay: &str) -> bool {
+    if hay.trim() == "c" {
+        return true;
+    }
+    // Keep + and # intact when looking for other languages in a list.
+    let token = |c: char| !c.is_alphanumeric() && !matches!(c, '+' | '#');
+    let neighbor = |word: &str| {
+        is_language(word)
+            || matches!(
+                word,
+                "cpp" | "golang" | "assembly" | "linux" | "unix" | "rtos"
+            )
+            || word.starts_with("c++")
+    };
+    for (i, _) in hay.match_indices('c') {
+        let (before, after) = (&hay[..i], &hay[i + 1..]);
+        if before.ends_with(char::is_alphanumeric)
+            || after.starts_with(char::is_alphanumeric)
+            || after.trim_start().starts_with(['#', '+', '♯'])
+        {
+            continue;
+        }
+        let mut left = before.rsplit(token).filter(|w| !w.is_empty());
+        let mut right = after.split(token).filter(|w| !w.is_empty());
+        let prev = left.next().unwrap_or("");
+        let next = right.next().unwrap_or("");
+        if [
+            "objective",
+            "series",
+            "vitamin",
+            "class",
+            "type",
+            "grade",
+            "plan",
+            "hepatitis",
+        ]
+        .contains(&prev)
+            || ["level", "suite", "sharp", "plus"].contains(&next)
+        {
+            continue;
+        }
+        if [
+            "embedded",
+            "ansi",
+            "iso",
+            "modern",
+            "using",
+            "in",
+            "with",
+            "of",
+            "writing",
+            "proficient",
+            "programming",
+            "languages",
+            "skills",
+            "knowledge",
+            "strong",
+            "engineer",
+            "developer",
+            "programmer",
+            "firmware",
+        ]
+        .contains(&prev)
+            || [
+                "engineer",
+                "programmer",
+                "developer",
+                "development",
+                "programming",
+                "language",
+                "code",
+                "coding",
+                "software",
+                "firmware",
+                "experience",
+                "skills",
+                "required",
+                "expertise",
+                "backend",
+                "compiler",
+                "drivers",
+                "systems",
+                "libraries",
+                "based",
+            ]
+            .contains(&next)
+            || neighbor(prev)
+            || neighbor(next)
+            || (matches!(prev, "and" | "or") && left.next().is_some_and(neighbor))
+            || (matches!(next, "and" | "or") && right.next().is_some_and(neighbor))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// Extract the technologies a post mentions, as canonical labels.
 pub fn extract(text: &str) -> Vec<String> {
     let hay = format!(" {} ", text.to_lowercase());
@@ -172,6 +277,10 @@ pub fn extract(text: &str) -> Vec<String> {
         if contains_word(&hay, needle) && !out.iter().any(|t| t == label) {
             out.push((*label).to_string());
         }
+    }
+
+    if !out.iter().any(|t| t == "C") && mentions_c(&hay) {
+        out.push("C".into());
     }
 
     // Go, carefully.
@@ -267,6 +376,7 @@ pub const LANGUAGES: &[&str] = &[
     "Scala",
     "TypeScript",
     "JavaScript",
+    "C",
     "C++",
     "C#",
     "Ruby",
@@ -281,9 +391,29 @@ pub fn is_language(label: &str) -> bool {
         .any(|l| l.eq_ignore_ascii_case(label.trim()))
 }
 
-/// Use the same canonical label for both Search and quick Radar lookups.
+/// C and C++ share a search control but remain distinct skills for assessment.
+pub const C_GROUP: &str = "C/C++";
+
+pub fn search_languages() -> Vec<&'static str> {
+    LANGUAGES
+        .iter()
+        .copied()
+        .filter(|&l| l != "C")
+        .map(|l| if l == "C++" { C_GROUP } else { l })
+        .collect()
+}
+
+pub fn language_matches(selection: &str, tag: &str) -> bool {
+    selection.eq_ignore_ascii_case(tag)
+        || (selection.eq_ignore_ascii_case(C_GROUP) && matches!(tag, "C" | "C++"))
+}
+
+/// An explicit text search can still focus on either language individually.
 pub fn language_label(input: &str) -> Option<&'static str> {
     let term = input.trim();
+    if term.eq_ignore_ascii_case(C_GROUP) {
+        return Some(C_GROUP);
+    }
     let term = if term.eq_ignore_ascii_case("Golang") {
         "Go"
     } else {
@@ -327,6 +457,45 @@ pub fn needle(tag: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn c_requires_code_or_language_context() {
+        for phrase in [
+            "C",
+            "C developer",
+            "Firmware Engineer (C)",
+            "Software Engineer - C",
+            "Embedded C",
+            "programming in C.",
+            "Linux, C and Rust",
+            "Skills: Java, C, Python",
+            "C/C++",
+            "C++ / C",
+            "C or C++",
+            "ANSI C",
+            "C99 firmware",
+            "C11 programmer",
+        ] {
+            assert!(extract(phrase).iter().any(|t| t == "C"), "{phrase}");
+        }
+        for phrase in [
+            "C++17 developer",
+            "C# developer",
+            "C sharp developer",
+            "Objective-C programmer",
+            "Objective C developer",
+            "C-suite executives",
+            "C-level leaders",
+            "Series C, Python",
+            "hepatitis C",
+            "Vitamin C",
+            "SOC analyst",
+            "Type C driver",
+        ] {
+            assert!(!extract(phrase).iter().any(|t| t == "C"), "{phrase}");
+        }
+        assert_eq!(extract("C/C++ programmer"), ["C", "C++"]);
+    }
 
     #[test]
     fn a_model_listing_go_means_the_language() {

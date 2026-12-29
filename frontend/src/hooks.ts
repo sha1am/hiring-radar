@@ -103,6 +103,8 @@ export function useFilters(defaultHours: number): [Filters, (f: Filters) => void
       modes: (p.get('modes') ?? '').split(',').filter(Boolean),
       regions: (p.get('regions') ?? '').split(',').filter(Boolean),
       verdicts: (p.get('verdicts') ?? '').split(',').filter(Boolean),
+      outsideExperience: p.get('experience') === 'outside',
+      sde2: p.get('sde2') === '1',
       yrsHave: p.get('yrs_have') ?? '',
       sort: asSort(p.get('sort')),
     }

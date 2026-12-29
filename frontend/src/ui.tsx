@@ -9,6 +9,9 @@ import type { ReactNode } from 'react'
 import type { Dimension } from './types'
 
 export const languageLabel = (name: string) => name === 'Go' ? 'Golang' : name
+// Search groups C and C++, while a posting or résumé can demonstrate either one.
+export const individualLanguages = (languages: string[]) =>
+  [...new Set(languages.flatMap((l) => l === 'C/C++' ? ['C', 'C++'] : [l]))]
 
 /// Rank colour.
 ///

@@ -207,7 +207,7 @@ function ResumeBlock({ s, reload }: { s: Settings; reload: () => void }) {
       {s.has_resume && (
         <dl className="grid grid-cols-2 gap-x-4 gap-y-1 rounded-md bg-slate-950/40 p-3 text-xs sm:grid-cols-4">
           {[
-            ['experience', s.profile.years ? `${s.profile.years} years` : 'not set'],
+            ['experience', s.profile.years !== null ? `${s.profile.years} years` : 'not set'],
             ['reads as', s.profile.level ?? 'unclear'],
             ['discipline', s.profile.roles.join(', ') || 'unclear'],
             ['stack', `${s.profile.stack.length} technologies`],
@@ -452,12 +452,13 @@ export function SettingsPanel() {
         />
         <Field
           label="Your experience, in years"
-          hint="This overrides the estimate from your résumé. Search allows two years on either side. Scores still use the years you enter."
+          hint="Enter 3.5 for three years and six months. Clear this field to use the estimate from your résumé. Search allows two years on either side."
         >
           <input
             type="number"
             min={0}
             max={50}
+            step="any"
             value={s.years_experience ?? ''}
             onChange={(e) =>
               set('years_experience', e.target.value === '' ? null : Number(e.target.value))
@@ -554,7 +555,7 @@ export function SettingsPanel() {
             const mode = e.target.value
             if (mode === 'custom') return set('mode', mode)
             const boards = mode !== 'posts'
-            setS({ ...s, mode, greenhouse_enabled: boards, lever_enabled: boards, ashby_enabled: boards, amazon_enabled: boards,
+            setS({ ...s, mode, greenhouse_enabled: boards, lever_enabled: boards, ashby_enabled: boards, amazon_enabled: boards, oracle_enabled: boards, smartrecruiters_enabled: boards,
               workday_enabled: boards, linkedin_guest_enabled: mode === 'all', voyager_enabled: mode !== 'boards' })
           }} className={input}>
             <option value="all">All boards and LinkedIn</option>
@@ -569,6 +570,8 @@ export function SettingsPanel() {
             ['greenhouse_enabled', 'Greenhouse boards'],
             ['lever_enabled', 'Lever boards'],
             ['ashby_enabled', 'Ashby boards'],
+            ['smartrecruiters_enabled', 'SmartRecruiters · India'],
+            ['oracle_enabled', 'Oracle Careers · India'],
             ['amazon_enabled', 'Amazon Jobs · India software development'],
             ['workday_enabled', 'Workday careers sites'],
             ['linkedin_guest_enabled', 'LinkedIn guest jobs'],

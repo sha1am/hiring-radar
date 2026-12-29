@@ -297,11 +297,25 @@ impl Candidate {
     pub fn apply(&self) -> ApplyChannel {
         ApplyChannel::from_parts(&self.apply_kind, self.apply_target.clone())
     }
-    /// Human-friendly "3m ago" style string for the dashboard.
+    pub fn has_posting_time(&self) -> bool {
+        self.posted_at.is_some()
+            && matches!(
+                self.source.as_str(),
+                "greenhouse"
+                    | "lever"
+                    | "ashby"
+                    | "smartrecruiters"
+                    | "oracle"
+                    | "linkedin_voyager"
+            )
+    }
+
+    /// Human-friendly source age. Missing dates never borrow the discovery time.
     pub fn age_str(&self) -> String {
-        let base = self.posted_at.unwrap_or(self.detected_at);
-        if self.posted_at.is_some() && matches!(self.source.as_str(), "workday" | "linkedin_guest")
-        {
+        let Some(base) = self.posted_at else {
+            return "Posting date unknown".into();
+        };
+        if !self.has_posting_time() {
             if let Some(date) = chrono::DateTime::from_timestamp(base, 0) {
                 return format!("Posted {}", date.format("%d %b"));
             }
@@ -316,9 +330,7 @@ impl Candidate {
         } else {
             format!("{}d ago", secs / 86400)
         };
-        let verb = if self.posted_at.is_none() {
-            "Seen"
-        } else if self.source == "lever" {
+        let verb = if self.source == "lever" {
             "Created"
         } else {
             "Posted"

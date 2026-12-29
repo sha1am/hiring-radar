@@ -181,6 +181,8 @@ pub fn source_label(source: &str) -> &str {
         "linkedin_voyager" => "li\u{b7}posts",
         "lever" => "lever",
         "workday" => "workday",
+        "oracle" => "Oracle",
+        "smartrecruiters" => "SmartRecruiters",
         other => other,
     }
 }

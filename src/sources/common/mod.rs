@@ -16,6 +16,7 @@ pub mod board;
 pub mod companies;
 pub mod html;
 pub mod http;
+pub mod public;
 pub mod text;
 
 pub use html::strip_html;

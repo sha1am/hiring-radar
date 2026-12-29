@@ -47,6 +47,8 @@ class Boards(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
     def do_GET(self):
+        if self.path.startswith("/oracle/recruitingCEJobRequisitions?"):
+            return self.reply({"items": [{"TotalJobsCount": 0, "requisitionList": []}]})
         if self.path.startswith("/amazon?"):
             return self.reply({"jobs":[]})
         if self.path.startswith("/search?"):
@@ -136,7 +138,7 @@ def exercise(folder, boards):
         sock.bind(("127.0.0.1", 0))
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
     origin = "http://" + addr
-    env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_GREENHOUSE_BASE=boards,
+    env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_ORACLE_BASE=boards + "/oracle", RADAR_GREENHOUSE_BASE=boards,
                RADAR_AMAZON_URL=boards + "/amazon", RADAR_WORKDAY_BASE=boards, RADAR_LI_GUEST_BASE=boards + "/search",
                RADAR_UI_DIR=str(ROOT / "frontend/dist"), RADAR_BIND=addr, RADAR_BASE_URL=origin,
                RADAR_ACCESS_SHA256=hashlib.sha256(KEY.encode()).hexdigest())
@@ -151,6 +153,7 @@ def exercise(folder, boards):
                 db.execute("UPDATE candidates SET body='<p>Rust</p><p>4 yrs experience</p>' WHERE source='greenhouse'")
                 db.execute("PRAGMA user_version=0")
                 settings["settings_version"] = 1
+                settings["years_experience"] = 3
                 db.execute("UPDATE settings SET json=?", (json.dumps(settings),))
                 db.execute("DROP VIEW matching_candidates")
                 db.execute("DROP TABLE search_filters")
@@ -167,7 +170,7 @@ def exercise(folder, boards):
         def request(path, body=None):
             conn = http.client.HTTPConnection(addr, timeout=4)
             try:
-                method = "PUT" if body and (path == "/api/search" or path.endswith("/saved")) else "POST" if body else "GET"
+                method = "PUT" if body and (path in ("/api/search", "/api/settings") or path.endswith("/saved")) else "POST" if body else "GET"
                 conn.request(method, path, body, headers)
                 res = conn.getresponse()
                 if path == "/login":
@@ -235,7 +238,7 @@ def exercise(folder, boards):
                 calls = [p for p in DETAILS if "/acme/" in p]
                 assert len(calls) <= 8 and calls[0].endswith("/R99"), calls
                 assert guest["next_run"] >= started + 7200
-            defaults = {"countries": ["IN"], "languages": ["C++", "Go", "Rust"], "experience": "profile"}
+            defaults = {"countries": ["IN"], "languages": ["C/C++", "Go", "Rust"], "experience": "profile"}
             assert request("/api/search")["search"] == defaults
             assert state["search"] == defaults
             if boot == 1:
@@ -264,19 +267,19 @@ def exercise(folder, boards):
                 request("/api/settings/resume", '--radarfixture\r\nContent-Disposition: form-data; '
                         'name="text"\r\n\r\n' + text + '\r\n--radarfixture--\r\n')
                 search = request("/api/search")
-                assert search["profile"]["years"] == 3 and search["profile"]["role_months"]["Go"] == 36
+                assert search["profile"]["years"] == 3.5 and search["profile"]["role_months"]["Go"] == 36
                 assert "Rust" not in search["profile"]["employment_stack"]
-                assert search["experience_band"] == {"min": 1, "max": 5}
+                assert search["experience_band"] == {"min": 1.5, "max": 5.5}
                 page = request("/api/radar?time=found")
                 assert len(page["items"]) == 6 and page["breakdown"]["nearby"] == 1
                 assert page["excluded_experience"] == 0
-                assert request("/api/radar?time=found&yrs_have=3")["matching"] == 6
+                assert request("/api/radar?time=found&yrs_have=3.5")["matching"] == 6
                 four = next(r for r in page["items"] if r["company"] == "Northstar")
                 assert four["years"] == "4+ yrs" and four["verdict"] != "apply"
                 headers["Content-Type"] = "application/json"
-                focused = request("/api/radar?time=found&language=C%2B%2B&limit=1")
+                focused = request("/api/radar?time=found&language=C%2FC%2B%2B&limit=1")
                 assert focused["all_languages"] == 6
-                assert focused["matching"] == focused["language_counts"]["C++"]
+                assert focused["matching"] == focused["language_counts"]["C/C++"]
                 assert len(focused["items"]) == 1 and "C++" in focused["items"][0]["tags"]
                 assert focused["items"][0]["verdict"] == "stretch"
                 assert "no experience range" in focused["items"][0]["reason"]
@@ -285,13 +288,18 @@ def exercise(folder, boards):
                 assert len(stated) == 3 and {r["company"] for r in stated} == {"Northstar", "Overflow"}
                 request("/api/search", json.dumps(dict(defaults, experience="all")))
                 assert len(request("/api/radar?time=found")["items"]) == 6
+                settings = request("/api/settings")
+                assert settings["years_experience"] == 3.5
+                settings["years_experience"] = None
+                request("/api/settings", json.dumps(settings))
+                assert request("/api/search")["profile"]["years"] == 3
                 request("/api/settings/resume/clear", "{}")
                 cleared = request("/api/radar?time=found")["items"]
                 assert all(not r["dimensions"] and not r["verdict"] for r in cleared)
                 request("/api/radar/dismiss", json.dumps([cleared[0]["id"]]))
                 assert len(request("/api/radar?time=found")["items"]) == 5
             assert guest["rate_limited"] == (boot < 2)
-            assert SEARCHES == ["C++ engineer", "Golang engineer"][:1 + int(boot == 2)], SEARCHES
+            assert SEARCHES == ['"C++" OR "Embedded C" OR "C Developer" OR "C programming"', "Golang engineer"][:1 + int(boot == 2)], SEARCHES
         finally:
             proc.terminate()
             proc.wait(timeout=5)

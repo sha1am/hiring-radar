@@ -5,17 +5,22 @@ your titles, locations, technology list and optional résumé. Open **Radar** to
 see recent matches. Use **Apply** to open the employer's form or listing.
 You decide whether to submit an application.
 
-**Posted → 1h** shows only jobs with a source timestamp in the last hour. For Greenhouse
-this is the first publication time, for Lever it is the creation time, for
-Ashby it is the supplied publication timestamp and for LinkedIn posts it is
-the post time. A later edit to a known listing does not reset the clock.
-Wider windows include date-only listings from Amazon Jobs, Workday and LinkedIn guest search. They show “Seen” for unknown dates.
-Those jobs do not trigger first-hour alerts.
+**Posted** uses the date supplied by the employer or job board. The 1h and
+6h windows require a timestamp. This includes the first publication time from
+Greenhouse, publication times from Ashby, Oracle and SmartRecruiters, and the
+original time of a LinkedIn post. Lever supplies a creation time, labeled
+**Created**. Windows of 24 hours or longer include calendar dates from Amazon
+Jobs, Workday and LinkedIn guest search. Jobs with only a date or no date
+never trigger first-hour alerts.
 
-Use **Found → 1h** to see everything the crawler first picked up in the past
-hour, including Workday and LinkedIn listings that only supply a date. An older
-posting can appear here when its board is first scanned. The row shows the
-source date alongside the discovery time. Open **Job details** to read the full description when available,
+**Discovered** uses the first time the crawler saw a listing. A job published
+two days ago and first seen five minutes ago counts under **Discovered → 1h**.
+It stays out of **Posted → 1h**. A late description or a restart preserves the
+recorded discovery time. The dashboard shows both counts for the same filters
+and both dates on each card. Undated listings appear only under **Discovered**
+with the label **Posting date unknown**.
+
+Open **Job details** to read the full description when available,
 mark an application or dismiss a job. Marking a job as applied only updates
 your tracker. Bulk dismissal uses the IDs visible at the start of confirmation,
 so newly arriving openings survive. Saved, applied and sent jobs are protected
@@ -33,19 +38,38 @@ the first 200. A job mentioning two languages counts under both and once under
 tags extracted from titles and descriptions. Choose **Newest** to catch recent
 openings or **Best fit** to rank by match score.
 
+**SDE-2 only** focuses on explicit level-two titles such as SDE II, SDE2,
+SWE II, Software Development Engineer 2 and Software Engineer II. Searching
+for an exact alias such as `SDE-2` finds the same variants. Leave the filter off
+to include roles advertised by years alone. The card shows **In range** when
+your experience earns full credit. You can combine this filter with any
+language and time window, then bookmark the result.
+
 ### Search and résumé matching
 
 Open **Search** to set active countries and programming languages. The initial
-selection is India with C++, Golang and Rust. A job qualifies when its location
+selection is India with C/C++, Golang and Rust. **C/C++** includes C, C++ and
+mixed listings. A mixed listing counts once. Cards and résumé evidence still
+show each language separately. Type `C` or `C++` into Radar to focus on one.
+The grouped search includes embedded C and excludes C# and Objective-C
+unless the job also mentions a selected language. A job qualifies when its location
 matches any selected country and its title or description mentions any selected
 language. Remote jobs need a country or recognized place. Clear a group to
 remove its search restriction. The corresponding older location or stack rules
 in Settings then apply. Changing Search keeps the retained jobs available.
 
+The hosted profile starts at 3.5 years. Change **Your experience, in years**
+under **Settings** or clear it to use dated work from your résumé. A one-time
+upgrade sets 3.5 for the hosted profile when the prior value was 3 or unset.
+Other overrides stay in place.
+
 **Match my experience** allows two years on either side of your experience
-in Settings or the estimate from your résumé. A three-year profile searches
-for requirements overlapping **1–5 years**. This includes 1–2, 4+, 5+ and
-5–8 years. A 6+ minimum falls outside the window. Jobs without a number
+in Settings or the estimate from your résumé. For example, **3.5 years**
+gives a search range of **1.5–5.5 years**. A Software Engineer opening requiring
+2–4 years earns full experience credit. A 4+ minimum is six months away and
+still appears, as do jobs requiring 5+ or 5–8 years. A 6+ minimum falls
+outside the window. Select **Review** below the filters to inspect excluded
+jobs without changing your saved search or alert eligibility. Jobs without a number
 stay visible except for clear seniority mismatches. Choose **Stated
 requirements only** to hide those listings too, or **All experience levels**
 to review all retained matches. The temporary **I have** filter in Radar uses
@@ -57,7 +81,8 @@ still earn **Strong fit**. Jobs outside the range cannot earn Strong fit.
 Without a known experience level the filter waits for a résumé or a value in Settings.
 
 LinkedIn guest searches rotate through the selected country and language
-combinations. With both groups cleared, custom queries resume. Workday uses
+combinations. India adds a level-two title query to the same rotation.
+With both groups cleared, custom queries resume. Workday uses
 these preferences to prioritize description requests. The Radar, Queue, Outbox
 and alert queries use the same filters before sorting and pagination.
 
@@ -218,17 +243,32 @@ enforcement, completed board ingestion and checkpoint health without credentials
 A cold start runs a scan. [Render Free](https://render.com/docs/free) sleeps
 after 15 idle minutes, and [GitHub schedules](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)
 can run late or be disabled after 60 days of inactivity on a public repository.
-While awake, the hosted configuration polls Greenhouse, Lever and Ashby about every
-three minutes plus crawl time and up to 30 seconds of jitter. Amazon India runs every ten minutes. Workday waits 30 minutes after each scan. Completed employer boards appear while slower boards are
-still scanning. On large Workday boards, the first page provides each employer’s country
-or office filters. When one filter covers all selected countries, the next
-nine pages target them. Unsupported filters fall back to global pagination.
-Status shows the strategy and page limit. The crawler spaces requests across
-employers, retries a temporary page failure once and remembers per-employer
-HTTP 429 cooldowns across restarts. Each employer has eight description
-requests per scan, prioritized by location, plausible experience, language
-and role. Later scans retry missing descriptions up to three failures per job. Recovered openings keep the original
-discovery time. A recovered description never triggers a second application alert.
+While awake, the hosted configuration polls Greenhouse, Lever, Ashby, Oracle
+and SmartRecruiters about every three minutes plus crawl time and up to 30
+seconds of jitter. Amazon India runs every ten minutes. Workday checks up to
+three pages per employer at ten-minute intervals between full scans. A full
+scan becomes due 30 minutes after the last one finishes. Completed employer
+boards appear while slower boards are still scanning.
+
+On large Workday boards the first page provides each employer’s country
+or office filters. When one filter covers all selected countries, the remaining
+pages target them, up to nine per full scan. Unsupported filters fall back to
+global pagination. **Status** shows the strategy and page limit. The crawler
+spaces requests across employers, retries a temporary page failure once and
+remembers per-employer HTTP 429 cooldowns across restarts. Each employer has
+eight description requests per scan. The crawler prioritizes location,
+experience, languages, SDE-2 titles and job type. It retries missing
+descriptions on later scans up to three failures per job. Recovered openings
+keep their original discovery time and never trigger a second alert.
+
+[Oracle Careers](https://careers.oracle.com/en/sites/jobsearch/jobs) and
+[SmartRecruiters](https://developers.smartrecruiters.com/docs/endpoints)
+use public India listings and load descriptions separately to find languages
+missing from job titles. Add SmartRecruiters company identifiers to
+[`companies/smartrecruiters.txt`](companies/smartrecruiters.txt). Each scan
+checks up to three pages per board and loads up to 32 new Oracle descriptions
+and 12 per SmartRecruiters employer. The service records the first sighting
+before requesting descriptions and persists rate limits across restarts.
 
 The public [Amazon Jobs India search](https://www.amazon.jobs/en/search?normalized_country_code%5B%5D=IND&category%5B%5D=software-development)
 provides software roles, descriptions and qualifications. The service checks
@@ -242,8 +282,7 @@ Add one employer name from `jobs.ashbyhq.com/<board>` per line to
 [`companies/ashby.txt`](companies/ashby.txt). Only listed openings with a valid
 publication timestamp qualify. Requests run sequentially, pause on rate limits
 and use conditional requests once a board's recent IDs have been recorded.
-If one listing fails to parse on Amazon, Workday, Ashby, Greenhouse or Lever, the others can
-still reach Radar. **Status** reports skipped listings.
+Other listings can still reach Radar when one fails to parse. **Status** reports skipped listings.
 
 LinkedIn guest search rotates through one query every ten minutes plus jitter.
 After HTTP 429 it waits 15, 30, then 60 minutes for consecutive limits, or
@@ -490,7 +529,7 @@ Choose a preset under **Settings → Sources**, or select individual sources.
 
 | Mode | What it watches | Needs |
 |------|-----------------|-------|
-| **Employer boards only** | Amazon India, Ashby, Greenhouse, Lever and Workday | Public listings |
+| **Employer boards only** | Amazon India, Ashby, Greenhouse, Lever, Oracle, SmartRecruiters and Workday | Public listings |
 | **LinkedIn feed only** | Hashtag searches of feed posts | `li_at` cookie and a live queryId |
 | **All boards and LinkedIn** | Employer boards, guest listings and configured feed posts | Feed posts require the credentials above |
 

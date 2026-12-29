@@ -15,15 +15,15 @@ const SEARCH_INDEX: &str = "SELECT c.*,
            OR EXISTS (SELECT 1 FROM search_filters WHERE kind='language'
                       AND instr(c.tags, ','||value||',') > 0)) AS in_language,
           CASE
-            WHEN profile.years IS NULL THEN 0
+            WHEN profile.years IS NULL THEN 0.0
             WHEN c.years_min IS NULL AND c.years_max IS NULL AND (
                 profile.mode='stated' OR (c.level IN ('principal','staff','manager') AND profile.years<5)
                 OR (c.level='intern' AND profile.years>=2)
             ) THEN NULL
-            ELSE max(0, coalesce(c.years_min - profile.years,0), coalesce(profile.years - c.years_max,0))
+            ELSE round(max(0.0, coalesce(c.years_min - profile.years,0), coalesce(profile.years - c.years_max,0)), 2)
           END AS experience_gap
         FROM candidates c
-        LEFT JOIN (SELECT kind AS mode, CAST(value AS INTEGER) AS years
+        LEFT JOIN (SELECT kind AS mode, CAST(value AS REAL) AS years
                    FROM search_filters WHERE kind IN ('profile','stated') LIMIT 1) profile ON true";
 
 const SCHEMA: &[&str] = &[
@@ -84,6 +84,8 @@ const SCHEMA: &[&str] = &[
         backfilled INTEGER NOT NULL DEFAULT 0
     )",
     "CREATE TABLE IF NOT EXISTS source_baselines (source TEXT PRIMARY KEY)",
+    "CREATE TABLE IF NOT EXISTS listing_discoveries (urn TEXT PRIMARY KEY, discovered_at INTEGER NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS source_cooldowns (source TEXT PRIMARY KEY, retry_at INTEGER NOT NULL)",
     "CREATE TABLE IF NOT EXISTS workday_cooldowns (
         tenant TEXT PRIMARY KEY, retry_at INTEGER NOT NULL
     )",
@@ -268,17 +270,14 @@ async fn backfill_search(pool: &SqlitePool) -> anyhow::Result<()> {
             .execute(&mut *tx)
             .await?;
     }
-    // Version zero rows were fully re-read above. On a version one
-    // database only add missing language tags. Never overwrite a previous
-    // assessment, a model's tags, application history or first-seen time.
-    if version == 1 {
+    // Version zero rows were fully re-read above. Recover missing language
+    // tags on upgrades (Go in v2, C in v3) without touching actions or dates.
+    if (1..3).contains(&version) {
         let mut last_id = 0_i64;
         loop {
             let rows: Vec<(i64, String, String, Option<String>)> = sqlx::query_as(
                 "SELECT id,title,body,tags FROM candidates WHERE id>? AND
-                 status NOT IN ('sent','applied','dismissed') AND
-                 (title LIKE '%go%' OR body LIKE '%go%' OR
-                  length(tags)-length(replace(tags,',',''))>=21)
+                 status NOT IN ('sent','applied','dismissed')
                  ORDER BY id LIMIT 64",
             )
             .bind(last_id)
@@ -309,8 +308,23 @@ async fn backfill_search(pool: &SqlitePool) -> anyhow::Result<()> {
             }
         }
     }
-    if version < 2 {
-        sqlx::query("PRAGMA user_version=2")
+    if version < 3 {
+        // Fill missing levels on retained openings without changing a previous assessment.
+        let titles: Vec<(i64, String)> = sqlx::query_as(
+            "SELECT id,title FROM candidates WHERE level IS NULL
+             AND status NOT IN ('applied','dismissed','sent')",
+        )
+        .fetch_all(&mut *tx)
+        .await?;
+        for (id, title) in titles {
+            if crate::enrich::sde2_title(&title) {
+                sqlx::query("UPDATE candidates SET level='mid' WHERE id=?")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await?;
+            }
+        }
+        sqlx::query("PRAGMA user_version=3")
             .execute(&mut *tx)
             .await?;
     }
@@ -422,10 +436,16 @@ pub async fn save_settings(pool: &SqlitePool, s: &crate::settings::Settings) -> 
             .execute(&mut *tx)
             .await?;
     }
-    for (kind, values) in [
-        ("country", &s.search.countries),
-        ("language", &s.search.languages),
-    ] {
+    // Store each member of the grouped control separately so every saved
+    // search consumer (including alert delivery) uses the same OR semantics.
+    let languages = s
+        .search
+        .languages
+        .iter()
+        .flat_map(|l| l.split('/'))
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    for (kind, values) in [("country", &s.search.countries), ("language", &languages)] {
         for value in values {
             sqlx::query("INSERT INTO search_filters(kind,value) VALUES(?,?)")
                 .bind(kind)
@@ -528,6 +548,7 @@ pub async fn record_seen(
     urn: &str,
     source: &str,
     backfilled: bool,
+    first_seen: i64,
 ) -> anyhow::Result<bool> {
     let res = sqlx::query(
         "INSERT INTO seen (urn, source, first_seen, backfilled)
@@ -535,7 +556,7 @@ pub async fn record_seen(
     )
     .bind(urn)
     .bind(source)
-    .bind(now())
+    .bind(first_seen)
     .bind(backfilled as i64)
     .execute(pool)
     .await?;
@@ -710,6 +731,9 @@ pub async fn eligible(pool: &SqlitePool) -> anyhow::Result<Vec<Candidate>> {
 /// window.
 #[derive(Debug, Default, Clone)]
 pub struct RadarFilter {
+    /// Inspect jobs omitted solely by saved experience, without changing delivery or preferences.
+    pub outside_experience: bool,
+    pub sde2: bool,
     /// Temporary language focus. Independent of persistent Search and stack OR chips.
     pub language: String,
     /// Free text over title, company, location and the matched resume terms.
@@ -797,8 +821,8 @@ impl Sort {
                 source IN ('workday','linkedin_guest','amazon') ASC, posted_at DESC,
                 detected_at DESC, id DESC"
             }
-            Sort::Oldest => "COALESCE(posted_at, detected_at) ASC, id ASC",
-            Sort::Score => "score DESC, COALESCE(posted_at, detected_at) DESC, id DESC",
+            Sort::Oldest => "posted_at ASC, id ASC",
+            Sort::Score => "score DESC, posted_at DESC, id DESC",
         }
     }
 }
@@ -824,10 +848,10 @@ impl RadarWindow {
     fn predicate(self) -> &'static str {
         if self.found {
             "detected_at > ? AND detected_at <= unixepoch() AND (posted_at IS NULL OR posted_at <= unixepoch())"
-        } else if self.hours == 1 {
-            "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','ashby','linkedin_voyager')"
+        } else if self.hours < 24 {
+            "posted_at > ? AND posted_at <= unixepoch() AND source IN ('greenhouse','lever','ashby','smartrecruiters','oracle','linkedin_voyager')"
         } else {
-            "COALESCE(posted_at, detected_at) > ? AND (posted_at IS NULL OR posted_at <= unixepoch())"
+            "posted_at > ? AND posted_at <= unixepoch()"
         }
     }
 }
@@ -863,7 +887,12 @@ pub struct RadarBreakdown {
     pub in_country: usize,
     pub in_language: usize,
     pub in_window: usize,
+    pub before_experience: usize,
+    pub sde2: usize,
     pub nearby: usize,
+    /// Same filters, time span and snapshot, with only the timeline changed.
+    pub posted: usize,
+    pub discovered: usize,
 }
 
 #[derive(Default)]
@@ -890,6 +919,7 @@ pub struct RadarMatches {
 #[derive(sqlx::FromRow)]
 struct RadarIndexRow {
     id: i64,
+    title: String,
     source: String,
     status: String,
     tags: Option<String>,
@@ -901,18 +931,22 @@ struct RadarIndexRow {
     missing: Option<String>,
     matches_filters: bool,
     in_window: bool,
-    experience_gap: Option<i64>,
+    posted: bool,
+    discovered: bool,
+    in_week: bool,
+    experience_gap: Option<f64>,
 }
 
 impl RadarMatches {
     /// Collect filter choices and decide whether this row belongs in the feed.
     /// Language counts include all matches for the other controls. The advanced
     /// choices stay available when narrowing to a specific role or technology.
-    fn include(&mut self, row: RadarIndexRow, f: &RadarFilter) -> bool {
+    fn include(&mut self, mut row: RadarIndexRow, f: &RadarFilter, sde2_only: bool) -> bool {
         let fits_experience = row
             .experience_gap
             .is_some_and(|gap| gap <= crate::search::EXPERIENCE_MARGIN);
-        if row.in_window && fits_experience {
+        let selected = fits_experience != f.outside_experience;
+        if row.in_window && selected {
             self.statuses.insert(row.status.clone());
             self.sources.insert(row.source);
         }
@@ -928,23 +962,45 @@ impl RadarMatches {
             .split(',')
             .filter(|t| !t.is_empty())
             .collect::<BTreeSet<_>>();
-        let focused = f.language.is_empty() || tags.contains(f.language.as_str());
+        let focused = f.language.is_empty()
+            || tags
+                .iter()
+                .any(|t| crate::tags::language_matches(&f.language, t));
+        if row.matches_filters {
+            let sde2 = crate::enrich::sde2_title(&row.title);
+            if focused && selected && row.in_window && sde2 {
+                self.breakdown.sde2 += 1;
+            }
+            row.matches_filters = !sde2_only || sde2;
+        }
         if focused && row.matches_filters {
-            if fits_experience {
-                self.weekly_matching += 1;
-                if row.in_window && row.experience_gap.is_some_and(|gap| gap > 0) {
+            self.breakdown.before_experience += usize::from(row.in_window);
+            if selected {
+                self.weekly_matching += usize::from(row.in_week);
+                self.breakdown.posted += usize::from(row.posted);
+                self.breakdown.discovered += usize::from(row.discovered);
+                if fits_experience
+                    && row.in_window
+                    && row.experience_gap.is_some_and(|gap| gap > 0.0)
+                {
                     self.breakdown.nearby += 1;
                 }
-            } else if row.in_window {
+            } else if row.in_window && !fits_experience {
                 self.excluded_experience += 1;
             }
         }
-        if !row.in_window || !fits_experience {
+        if !row.in_window || !selected {
             return false;
         }
         self.total_in_window += 1;
         if row.matches_filters {
             self.all_languages += 1;
+            if tags.contains("C") || tags.contains("C++") {
+                *self
+                    .language_counts
+                    .entry(crate::tags::C_GROUP.to_owned())
+                    .or_default() += 1;
+            }
             for &tag in &tags {
                 if crate::tags::is_language(tag) {
                     *self.language_counts.entry(tag.to_owned()).or_default() += 1;
@@ -994,12 +1050,29 @@ pub async fn radar_matches(
     limit: usize,
 ) -> anyhow::Result<RadarMatches> {
     let cutoff = range.cutoff;
-    let window = range.predicate();
+    let posted = RadarWindow {
+        found: false,
+        ..range
+    }
+    .predicate();
+    let discovered = RadarWindow {
+        found: true,
+        ..range
+    }
+    .predicate();
+    let window = if range.found { "discovered" } else { "posted" };
     let week = RadarWindow::new(24 * crate::config::MAX_JOB_DAYS, range.found);
+    // Missing dates participate in retention and discovery only. Keep the
+    // pool identical for both counts, including while the user switches tabs.
+    let retained =
+        "COALESCE(posted_at, detected_at) > ? AND (posted_at IS NULL OR posted_at <= unixepoch())";
     let like = format!("%{}%", f.q.to_lowercase());
     // An exact language query should find Golang in a description without
     // counting Google or Django as evidence of Go.
-    let language_query = crate::tags::language_label(&f.q).map(crate::tags::needle);
+    let language = crate::tags::language_label(&f.q);
+    let language_query = language.map(crate::tags::needle);
+    // An exact level query matches the same title variants as the SDE-2 filter.
+    let sde2_query = crate::enrich::sde2_query(&f.q);
 
     // The tag clause is the one part that cannot be a fixed string: it is an OR
     // over however many chips are selected. Built with placeholders and bound
@@ -1047,13 +1120,15 @@ pub async fn radar_matches(
     };
 
     let sql = format!(
-        "SELECT id, source, status, tags, role, level, work_mode, region, verdict, missing,
-         experience_gap, COALESCE(({window}), 0) AS in_window,
+        "SELECT id, title, source, status, tags, role, level, work_mode, region, verdict, missing,
+         experience_gap, {window} AS in_window, posted, discovered,
+         COALESCE(({week_window}), 0) AS in_week,
          COALESCE((? = '' OR source = ?)
            AND (? = '' OR status = ?)
            AND (? = '' OR tier = ?)
            AND score >= ?
-           AND CASE WHEN ? IS NOT NULL THEN instr(COALESCE(tags,''), ?) > 0
+           AND CASE WHEN ? THEN instr(tags, ',C,') > 0 OR instr(tags, ',C++,') > 0
+               WHEN ? IS NOT NULL THEN instr(COALESCE(tags,''), ?) > 0
                ELSE (? = '' OR (
                  lower(title) LIKE ?
               OR lower(company) LIKE ?
@@ -1062,14 +1137,16 @@ pub async fn radar_matches(
            )) END
          {tag_clause}{role_clause}{level_clause}{mode_clause}{region_clause}{verdict_clause}{years_clause},
          0) AS matches_filters
-         FROM ({SEARCH_INDEX}) WHERE in_country AND in_language AND {week_window}
+         FROM (SELECT *, COALESCE(({posted}), 0) AS posted,
+                         COALESCE(({discovered}), 0) AS discovered
+               FROM ({SEARCH_INDEX}) WHERE in_country AND in_language AND {retained})
          ORDER BY {order}",
         week_window = week.predicate(),
         order = f.sort.clause(range.found)
     );
 
     let mut query = sqlx::query_as::<_, RadarIndexRow>(&sql)
-        .bind(cutoff)
+        .bind(week.cutoff)
         .bind(&f.source)
         .bind(&f.source)
         .bind(&f.status)
@@ -1077,9 +1154,10 @@ pub async fn radar_matches(
         .bind(&f.tier)
         .bind(&f.tier)
         .bind(f.min_score)
+        .bind(language == Some(crate::tags::C_GROUP))
         .bind(&language_query)
         .bind(&language_query)
-        .bind(&f.q)
+        .bind(if sde2_query { "" } else { f.q.as_str() })
         .bind(&like)
         .bind(&like)
         .bind(&like)
@@ -1111,21 +1189,25 @@ pub async fn radar_matches(
     // transferring every unrelated job. Keep both reads in one snapshot.
     let (retained, in_country): (i64, i64) = sqlx::query_as(&format!(
         "SELECT count(*), count(*) FILTER (WHERE in_country)
-         FROM ({SEARCH_INDEX}) WHERE {} AND (status='dismissed')=?",
-        week.predicate()
+         FROM ({SEARCH_INDEX}) WHERE {retained} AND (status='dismissed')=?"
     ))
     .bind(week.cutoff)
     .bind(f.status == "dismissed")
     .fetch_one(&mut *tx)
     .await?;
-    let index = query.bind(week.cutoff).fetch_all(&mut *tx).await?;
+    let index = query
+        .bind(cutoff)
+        .bind(cutoff)
+        .bind(week.cutoff)
+        .fetch_all(&mut *tx)
+        .await?;
     let mut results = RadarMatches::default();
     results.breakdown.retained = retained as usize;
     results.breakdown.in_country = in_country as usize;
     let mut ids = Vec::new();
     for row in index {
         let id = row.id;
-        if results.include(row, f) && ids.len() < limit {
+        if results.include(row, f, f.sde2 || sde2_query) && ids.len() < limit {
             ids.push(id);
         }
     }
@@ -1159,6 +1241,10 @@ pub async fn prune_candidates(pool: &SqlitePool, older_than_secs: i64) -> anyhow
     let cutoff = now() - older_than_secs;
     let mut tx = pool.begin().await?;
     let res = sqlx::query("DELETE FROM candidates WHERE COALESCE(posted_at, detected_at) < ?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM listing_discoveries WHERE discovered_at < ?")
         .bind(cutoff)
         .execute(&mut *tx)
         .await?;
@@ -1731,6 +1817,7 @@ mod tests {
             priority: 88.0,
             tier: "strong".into(),
             detected_at: now(),
+            posted_at: Some(now()),
             expires_at: now() + 3600,
             settle_until: now() - 1,
             apply_kind: "url".into(),
@@ -1751,7 +1838,7 @@ mod tests {
             "scored",
         ] {
             insert_at(pool, status, "Pune", status).await;
-            record_seen(pool, status, "greenhouse", false)
+            record_seen(pool, status, "greenhouse", false, now())
                 .await
                 .unwrap();
         }
@@ -1769,7 +1856,7 @@ mod tests {
         .unwrap();
         insert_at(pool, "fresh", "Mumbai", "applied").await;
         assert_eq!(prune_candidates(pool, week).await.unwrap(), 6);
-        assert!(!record_seen(pool, "applied", "greenhouse", false)
+        assert!(!record_seen(pool, "applied", "greenhouse", false, now())
             .await
             .unwrap());
         assert_eq!(
@@ -1876,7 +1963,8 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["history", "new"]
         );
-        assert_eq!(page.weekly_matching, 5);
+        assert_eq!(page.weekly_matching, 4);
+        assert_eq!((page.breakdown.posted, page.breakdown.discovered), (2, 5));
         assert_eq!(recent_count(pool, posted).await.unwrap(), 2);
         assert_eq!(
             page.sources.into_iter().collect::<Vec<_>>(),
@@ -1907,9 +1995,39 @@ mod tests {
         )
         .await
         .unwrap();
-        assert_eq!(wider.len(), 5);
-        assert_eq!(wider.last().unwrap().urn, "no-date");
-        assert!(wider.last().unwrap().age_str().starts_with("Seen "));
+        assert_eq!(wider.len(), 4);
+        assert!(wider.iter().all(|r| r.posted_at.is_some()));
+        assert_eq!(
+            discoveries
+                .iter()
+                .find(|r| r.urn == "no-date")
+                .unwrap()
+                .age_str(),
+            "Posting date unknown"
+        );
+        let six = radar_matches(pool, RadarWindow::new(6, false), &RadarFilter::default(), 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            (six.matching, six.breakdown.posted, six.breakdown.discovered),
+            (3, 3, 5)
+        );
+        let full = radar_matches(
+            pool,
+            RadarWindow::new(168, true),
+            &RadarFilter::default(),
+            1,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (
+                full.weekly_matching,
+                full.breakdown.posted,
+                full.breakdown.discovered
+            ),
+            (5, 4, 5)
+        );
     }
 
     #[tokio::test]
@@ -1947,6 +2065,55 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["old", "first"]
         );
+    }
+
+    #[tokio::test]
+    async fn c_group_backfill_and_fractional_years_match_before_pagination() {
+        let (_serial, pool) = fixture().await;
+        let mut s = india_only();
+        s.years_experience = Some(3.5);
+        s.search = crate::search::Search::india();
+        save_settings(pool, &s).await.unwrap();
+        for (key, title, lo, hi) in [
+            ("c", "Embedded C Developer", 2, 4),
+            ("cpp", "Software Engineer II - C++", 4, 8),
+            ("both", "SDE2 - C/C++", 3, 4),
+            ("wrong", "C# Engineer", 3, 6),
+            ("low", "C programmer", 0, 1),
+            ("high", "C++ Engineer", 6, 10),
+        ] {
+            insert_at(pool, key, "Pune", "scored").await;
+            sqlx::query("UPDATE candidates SET title=?, body='', tags=NULL, years_min=?, years_max=?,level=NULL WHERE urn=?")
+                .bind(title).bind(lo).bind(hi).bind(key).execute(pool).await.unwrap();
+        }
+        sqlx::query("PRAGMA user_version=2")
+            .execute(pool)
+            .await
+            .unwrap();
+        backfill_search(pool).await.unwrap();
+        let mut filter = RadarFilter {
+            language: "C/C++".to_owned(),
+            ..Default::default()
+        };
+        let query = |f| async move {
+            radar_matches(pool, RadarWindow::new(24, true), &f, 1)
+                .await
+                .unwrap()
+        };
+        let result = query(filter.clone()).await;
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(result.matching, 3);
+        assert_eq!(result.language_counts["C/C++"], 3);
+        assert_eq!(result.language_counts["C"], 2);
+        assert_eq!(result.language_counts["C++"], 2);
+        assert_eq!(result.breakdown.nearby, 1);
+        assert_eq!(result.breakdown.sde2, 2);
+        assert_eq!(result.excluded_experience, 2);
+        filter.q = "C/C++".into();
+        filter.sde2 = true;
+        let result = query(filter).await;
+        assert_eq!(result.matching, 2);
+        assert_eq!(result.items[0].level.as_deref(), Some("mid"));
     }
 
     #[tokio::test]
@@ -2003,10 +2170,26 @@ mod tests {
         let page = radar_matches(pool, window, &focused, 1).await.unwrap();
         assert_eq!((page.weekly_matching, page.excluded_experience), (2, 1));
         assert_eq!(page.breakdown.nearby, 1);
+        let outside = RadarFilter {
+            outside_experience: true,
+            ..focused
+        };
+        let review = radar_matches(pool, window, &outside, 10).await.unwrap();
+        assert_eq!(
+            (
+                review.matching,
+                review.breakdown.before_experience,
+                review.breakdown.nearby
+            ),
+            (1, 3, 0)
+        );
+        assert_eq!(review.items[0].urn, "six");
+        assert_eq!(recent_count(pool, window).await.unwrap(), 6);
+        assert_eq!(eligible(pool).await.unwrap().len(), 6);
         s.search.experience = crate::search::Experience::Stated;
         save_settings(pool, &s).await.unwrap();
         assert_eq!(recent_count(pool, window).await.unwrap(), 5);
-        s.years_experience = Some(7);
+        s.years_experience = Some(7.0);
         save_settings(pool, &s).await.unwrap();
         assert_eq!(recent_count(pool, window).await.unwrap(), 4);
         s.search.experience = crate::search::Experience::All;
@@ -2023,7 +2206,7 @@ mod tests {
         let (_serial, pool) = fixture().await;
         let mut s = india_only();
         s.search = crate::search::Search::india();
-        s.years_experience = Some(3);
+        s.years_experience = Some(3.0);
         save_settings(pool, &s).await.unwrap();
         for (key, location, tags, age_hours, years) in [
             ("abroad", "London, UK", ",Go,", 1, 3),
@@ -2376,6 +2559,7 @@ mod tests {
             tier: tier.into(),
             instant,
             detected_at: now(),
+            posted_at: Some(now()),
             expires_at: now() + 3600,
             settle_until: now() - 1,
             apply_kind: "url".into(),

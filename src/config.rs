@@ -27,6 +27,8 @@ pub struct Profile {
     pub name: String,
     pub email: String,
     pub titles: Vec<String>,
+    #[serde(default)]
+    pub years_experience: Option<f64>,
     pub keywords: Vec<String>,
     #[serde(default)]
     pub locations: Vec<String>,

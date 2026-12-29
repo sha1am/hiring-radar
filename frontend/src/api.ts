@@ -46,6 +46,8 @@ export function toQuery(f: Filters): string {
   if (f.modes.length) p.set('modes', f.modes.join(','))
   if (f.regions.length) p.set('regions', f.regions.join(','))
   if (f.verdicts.length) p.set('verdicts', f.verdicts.join(','))
+  if (f.outsideExperience) p.set('experience', 'outside')
+  if (f.sde2) p.set('sde2', '1')
   if (f.yrsHave) p.set('yrs_have', f.yrsHave)
   if (f.sort !== 'newest') p.set('sort', f.sort)
   return p.toString()

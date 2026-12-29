@@ -58,7 +58,7 @@ pub struct Settings {
     /// else: it is what separates a role you could get from one that will not
     /// reply, and the scorer had no concept of it at all until now.
     #[serde(default)]
-    pub years_experience: Option<i64>,
+    pub years_experience: Option<f64>,
     /// "off" | "prefer" | "require", mirroring `location_policy`.
     ///
     /// "prefer" penalises a post that names only languages you don't write,
@@ -152,6 +152,12 @@ pub struct Settings {
     pub lever_boards: Vec<String>,
     #[serde(default)]
     pub amazon_enabled: bool,
+    #[serde(default)]
+    pub oracle_enabled: bool,
+    #[serde(default)]
+    pub smartrecruiters_enabled: bool,
+    #[serde(default)]
+    pub smartrecruiters_boards: Vec<String>,
     #[serde(default)]
     pub ashby_enabled: bool,
     #[serde(default)]
@@ -268,7 +274,7 @@ fn def_stack_policy() -> String {
 }
 
 /// The newest set of one-time corrections. See `Settings::migrate`.
-pub const CURRENT_VERSION: i64 = 5;
+pub const CURRENT_VERSION: i64 = 7;
 
 /// Whether every entry names a place inside one country.
 ///
@@ -325,7 +331,7 @@ impl Settings {
             allow_unknown_location: true,
             seniority: c.profile.seniority.clone(),
             stack: Vec::new(),
-            years_experience: None,
+            years_experience: c.profile.years_experience,
             stack_policy: def_stack_policy(),
             settings_version: CURRENT_VERSION,
             instant_stack: def_instant_stack(),
@@ -355,6 +361,9 @@ impl Settings {
             lever_enabled: true,
             lever_boards: Vec::new(),
             amazon_enabled: true,
+            oracle_enabled: true,
+            smartrecruiters_enabled: true,
+            smartrecruiters_boards: Vec::new(),
             ashby_enabled: true,
             ashby_boards: Vec::new(),
             workday_enabled: true,
@@ -394,6 +403,8 @@ impl Settings {
                 self.greenhouse_enabled = true;
                 self.lever_enabled = true;
                 self.amazon_enabled = true;
+                self.oracle_enabled = true;
+                self.smartrecruiters_enabled = true;
                 self.ashby_enabled = true;
                 self.workday_enabled = true;
                 self.linkedin_guest_enabled = false;
@@ -403,6 +414,8 @@ impl Settings {
                 self.greenhouse_enabled = false;
                 self.lever_enabled = false;
                 self.amazon_enabled = false;
+                self.oracle_enabled = false;
+                self.smartrecruiters_enabled = false;
                 self.ashby_enabled = false;
                 self.workday_enabled = false;
                 self.linkedin_guest_enabled = false;
@@ -412,6 +425,8 @@ impl Settings {
                 self.greenhouse_enabled = true;
                 self.lever_enabled = true;
                 self.amazon_enabled = true;
+                self.oracle_enabled = true;
+                self.smartrecruiters_enabled = true;
                 self.ashby_enabled = true;
                 self.workday_enabled = true;
                 self.linkedin_guest_enabled = true;
@@ -513,7 +528,10 @@ impl Settings {
             .clamp(1, crate::config::MAX_JOB_DAYS);
         // A career longer than this is a parse error or a typo, and either way
         // it would make every posting look like a step down.
-        self.years_experience = self.years_experience.filter(|y| (0..=50).contains(y));
+        self.years_experience = self
+            .years_experience
+            .filter(|y| (0.0..=50.0).contains(y))
+            .map(crate::search::round_years);
 
         self.linkedin_queries
             .retain(|q| !q.keywords.trim().is_empty());
@@ -540,7 +558,7 @@ impl Settings {
     ///
     /// Returns whether anything changed, so the caller knows to save and to say
     /// so in the log rather than rewriting someone's settings in silence.
-    pub fn migrate(&mut self) -> bool {
+    pub fn migrate(&mut self, configured_years: Option<f64>) -> bool {
         let mut changed = false;
 
         // v1: the location list becomes a gate rather than a hint.
@@ -577,6 +595,29 @@ impl Settings {
         if self.settings_version < 5 {
             self.amazon_enabled = matches!(self.mode.as_str(), "boards" | "all");
         }
+        if self.settings_version < 6 {
+            self.oracle_enabled = matches!(self.mode.as_str(), "boards" | "all");
+            self.smartrecruiters_enabled = matches!(self.mode.as_str(), "boards" | "all");
+        }
+        if self.settings_version < 7 {
+            // Upgrade a selected C++ option without enabling it for other searches.
+            if self.search.languages.iter().any(|l| l == "C++") {
+                self.search.languages.retain(|l| l != "C++");
+                self.search.languages.push(crate::tags::C_GROUP.into());
+                self.search.languages.sort();
+                self.search.languages.dedup();
+            }
+            // Apply a fractional profile correction once to an estimate or
+            // the old whole-year value. Keep unrelated overrides.
+            if let Some(years) = configured_years.filter(|y| (0.0..=50.0).contains(y)) {
+                if self
+                    .years_experience
+                    .is_none_or(|previous| previous == years.floor())
+                {
+                    self.years_experience = Some(years);
+                }
+            }
+        }
         if self.settings_version != CURRENT_VERSION {
             self.settings_version = CURRENT_VERSION;
             changed = true;
@@ -584,9 +625,20 @@ impl Settings {
         changed
     }
 
+    fn includes_india(&self) -> bool {
+        self.search.countries.is_empty() || self.search.countries.iter().any(|c| c == "IN")
+    }
+
+    pub fn smartrecruiters_active(&self) -> bool {
+        self.smartrecruiters_enabled && self.includes_india()
+    }
+
+    pub fn oracle_active(&self) -> bool {
+        self.oracle_enabled && self.includes_india()
+    }
+
     pub fn amazon_active(&self) -> bool {
-        self.amazon_enabled
-            && (self.search.countries.is_empty() || self.search.countries.iter().any(|c| c == "IN"))
+        self.amazon_enabled && self.includes_india()
     }
 
     pub fn has_resume(&self) -> bool {
@@ -612,6 +664,29 @@ mod tests {
     use super::*;
 
     #[test]
+    fn group_only_upgrades_an_active_cpp_search() {
+        let mut s: Settings = serde_json::from_str(r#"{"settings_version":5,"search":{"countries":["IN"],"languages":["C++","Go","Rust"]}}"#).unwrap();
+        assert!(s.migrate(Some(3.5)));
+        assert_eq!(s.search, crate::search::Search::india());
+        s.search.languages = vec!["Go".into()];
+        assert!(!s.migrate(Some(3.5)));
+        assert_eq!(s.search.languages, ["Go"]);
+    }
+
+    #[test]
+    fn fractional_experience_is_applied_once_and_can_be_cleared() {
+        for (old, expected) in [(None, 3.5), (Some(3.0), 3.5), (Some(7.0), 7.0)] {
+            let mut s: Settings = serde_json::from_str(r#"{"settings_version":5}"#).unwrap();
+            s.years_experience = old;
+            assert!(s.migrate(Some(3.5)));
+            assert_eq!(s.years_experience, Some(expected));
+            s.years_experience = None;
+            assert!(!s.migrate(Some(3.5)));
+            assert_eq!(s.years_experience, None);
+        }
+    }
+
+    #[test]
     fn new_board_respects_mode_and_survives_custom_edits() {
         for mode in ["all", "boards", "posts", "custom"] {
             let mut s: Settings = serde_json::from_value(serde_json::json!({
@@ -619,18 +694,22 @@ mod tests {
                 "search":{"countries":["IN"],"languages":["Rust"]}
             }))
             .unwrap();
-            assert!(s.migrate());
+            assert!(s.migrate(None));
             s.sanitize();
             assert_eq!(s.ashby_enabled, matches!(mode, "all" | "boards"));
+            assert_eq!(s.smartrecruiters_active(), matches!(mode, "all" | "boards"));
+            assert_eq!(s.oracle_active(), matches!(mode, "boards" | "all"));
             assert_eq!(s.amazon_active(), matches!(mode, "all" | "boards"));
             s.search.countries = vec!["DE".into()];
             assert!(!s.amazon_active());
+            assert!(!s.oracle_active());
+            assert!(!s.smartrecruiters_active());
             assert_eq!(s.lever_enabled, mode != "posts");
             assert_eq!(s.search.languages, ["Rust"]);
             s.mode = "custom".into();
             s.ashby_enabled = false;
             s.sanitize();
-            assert!(!s.migrate());
+            assert!(!s.migrate(None));
             assert!(!s.ashby_enabled);
         }
     }
@@ -651,18 +730,18 @@ mod tests {
         // never actually kept anything out. The migration says what a stored
         // row could not learn from a changed default.
         let mut s: Settings = serde_json::from_str(r#"{"locations":["india"]}"#).unwrap();
-        assert!(s.migrate());
+        assert!(s.migrate(None));
         assert_eq!(s.location_policy, "require");
         assert_eq!(s.settings_version, CURRENT_VERSION);
 
         // Idempotent: a second boot must not keep rewriting the row.
-        assert!(!s.migrate());
+        assert!(!s.migrate(None));
     }
 
     #[test]
     fn a_row_with_no_locations_at_all_gets_one() {
         let mut s: Settings = serde_json::from_str("{}").unwrap();
-        s.migrate();
+        s.migrate(None);
         assert_eq!(s.locations, vec!["india".to_string()]);
         assert_eq!(s.location_policy, "require");
     }
@@ -676,7 +755,7 @@ mod tests {
             r#"{"locations":["bangalore","bengaluru","delhi","gurgaon","gurugram","noida"]}"#,
         )
         .unwrap();
-        s.migrate();
+        s.migrate(None);
         assert_eq!(s.locations, vec!["india".to_string()]);
     }
 
@@ -686,7 +765,7 @@ mod tests {
         // a filter starts throwing away jobs nobody asked it to.
         let mut s: Settings =
             serde_json::from_str(r#"{"locations":["bengaluru","remote"]}"#).unwrap();
-        s.migrate();
+        s.migrate(None);
         assert_eq!(
             s.locations,
             vec!["bengaluru".to_string(), "remote".to_string()]
@@ -697,7 +776,7 @@ mod tests {
     fn a_list_that_spans_countries_is_never_broadened() {
         let mut s: Settings =
             serde_json::from_str(r#"{"locations":["bengaluru","berlin"]}"#).unwrap();
-        s.migrate();
+        s.migrate(None);
         assert_eq!(
             s.locations,
             vec!["bengaluru".to_string(), "berlin".to_string()]

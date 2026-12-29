@@ -399,20 +399,7 @@ const LEVEL_RULES: &[(&str, &[&str])] = &[
             "software engineer iii",
         ],
     ),
-    (
-        "mid",
-        &[
-            "sde ii",
-            "sde 2",
-            "sde-2",
-            "engineer ii",
-            "engineer 2",
-            "engineer - 2",
-            "engineer-2",
-            "mid-level",
-            "mid level",
-        ],
-    ),
+    ("mid", &["engineer ii", "mid-level", "mid level"]),
     (
         "junior",
         &[
@@ -661,15 +648,99 @@ const ENGINEERING_WORDS: &[&str] = &[
     "hacker",
 ];
 
+/// Match explicit level-two software roles, including punctuation used by
+/// Indian job boards. A required duration such as "2–4 years" isn't a level.
+pub fn sde2_title(title: &str) -> bool {
+    let lower = title.to_ascii_lowercase();
+    let words: Vec<_> = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.iter().any(|w| {
+        matches!(
+            *w,
+            "intern"
+                | "internship"
+                | "junior"
+                | "jr"
+                | "staff"
+                | "principal"
+                | "manager"
+                | "lead"
+                | "senior"
+                | "sr"
+                | "architect"
+                | "recruiter"
+        )
+    }) {
+        return false;
+    }
+    for (i, &word) in words.iter().enumerate() {
+        if matches!(word, "sde2" | "sdeii" | "swe2" | "sweii") {
+            return true;
+        }
+        let software = matches!(word, "engineer" | "developer")
+            && words[i.saturating_sub(3)..i].iter().any(|w| {
+                matches!(
+                    *w,
+                    "software"
+                        | "backend"
+                        | "platform"
+                        | "fullstack"
+                        | "firmware"
+                        | "embedded"
+                        | "systems"
+                        | "frontend"
+                )
+            });
+        if !software && !matches!(word, "sde" | "swe") {
+            continue;
+        }
+        let rest = &words[i + 1..];
+        let rest = rest.strip_prefix(&["level"]).unwrap_or(rest);
+        if let [level @ ("ii" | "2"), tail @ ..] = rest {
+            if *level == "2"
+                && tail.first().is_some_and(|w| {
+                    matches!(*w, "years" | "year" | "yrs" | "yr" | "to" | "months")
+                        || w.starts_with(|c: char| c.is_ascii_digit())
+                })
+            {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+pub fn sde2_query(q: &str) -> bool {
+    matches!(
+        q.to_ascii_lowercase()
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .as_str(),
+        "sde2"
+            | "sdeii"
+            | "swe2"
+            | "sweii"
+            | "softwareengineerii"
+            | "softwareengineer2"
+            | "softwaredevelopmentengineerii"
+            | "softwaredevelopmentengineer2"
+    )
+}
+
 /// Whether a title says "engineer" in one of the ways titles say it.
 ///
 /// Used as a guard, not as a filter: it decides whether a discipline word in a
 /// title is describing the job or describing the team the job is on.
 pub fn engineering_title(title: &str) -> bool {
     let t = title.to_lowercase();
-    ENGINEERING_WORDS
-        .iter()
-        .any(|w| crate::text::contains_word(&t, w))
+    sde2_title(&t)
+        || ENGINEERING_WORDS
+            .iter()
+            .any(|w| crate::text::contains_word(&t, w))
 }
 
 /// The non-engineering discipline this title belongs to, if any.
@@ -721,6 +792,9 @@ pub fn role_evidence(hay: &str, role: &str) -> usize {
 }
 
 pub fn level_matches(hay: &str, level: &str) -> bool {
+    if level == "mid" && sde2_title(hay) {
+        return true;
+    }
     LEVEL_RULES
         .iter()
         .find(|(l, _)| *l == level)
@@ -751,17 +825,23 @@ pub fn heuristic(post: &RawPost) -> Facts {
 
     // Level, on the other hand, is only trustworthy from the title — a body
     // saying "you'll work with senior engineers" is not a senior req.
-    let level = first_match(&format!(" {title} "), LEVEL_RULES);
+    let level = if sde2_title(&title) {
+        Some("mid".into())
+    } else {
+        first_match(&format!(" {title} "), LEVEL_RULES)
+    };
 
     let (years_min, years_max) = years(&hay);
 
-    let work_mode = if contains_any(&hay, HYBRID_WORDS) {
+    let location = post.location.as_deref().unwrap_or_default().to_lowercase();
+    let mentions = |words| contains_any(&hay, words) || contains_any(&location, words);
+    let work_mode = if mentions(HYBRID_WORDS) {
         // Checked before remote: "hybrid — 2 days remote" is hybrid, and the
         // word "remote" appears in most hybrid descriptions.
         Some("hybrid".into())
-    } else if contains_any(&hay, REMOTE_WORDS) {
+    } else if mentions(REMOTE_WORDS) {
         Some("remote".into())
-    } else if contains_any(&hay, ONSITE_WORDS) {
+    } else if mentions(ONSITE_WORDS) {
         Some("onsite".into())
     } else {
         None
@@ -1563,6 +1643,37 @@ mod tests {
     }
 
     #[test]
+    fn sde2_variants_are_mid_level_without_turning_years_into_titles() {
+        for title in [
+            "SDE-2",
+            "SDE II, Golang",
+            "SDE2 (Rust)",
+            "SDE–II",
+            "SWE II",
+            "Software Development Engineer - II",
+            "Software Engineer 2",
+            "Backend Engineer Level 2",
+        ] {
+            assert!(sde2_title(title) && engineering_title(title), "{title}");
+            assert_eq!(heuristic(&post(title, "C++")).level.as_deref(), Some("mid"));
+        }
+        for title in [
+            "SDE I",
+            "SDE III",
+            "SWE20",
+            "SDET II",
+            "Software Engineer 2–4 years",
+            "Software Engineer 2 yrs",
+            "Support Engineer II",
+            "Mechanical Engineer 2",
+            "Senior Software Engineer II",
+            "SDE-2 Intern",
+        ] {
+            assert!(!sde2_title(title), "{title}");
+        }
+    }
+
+    #[test]
     fn level_comes_only_from_the_title() {
         // "you'll work with senior engineers" is not a senior req.
         let f = heuristic(&post(
@@ -1576,6 +1687,13 @@ mod tests {
                 .as_deref(),
             Some("staff")
         );
+    }
+
+    #[test]
+    fn work_mode_can_be_supplied_only_in_the_location() {
+        let mut role = post("Software Engineer", "Build services in Rust");
+        role.location = Some("Pune, India (Hybrid)".into());
+        assert_eq!(heuristic(&role).work_mode.as_deref(), Some("hybrid"));
     }
 
     #[test]

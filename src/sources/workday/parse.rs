@@ -150,7 +150,8 @@ pub fn to_post(
             .and_then(|d| d.job_description)
             .map(|b| strip_html(&b))
             .unwrap_or_default(),
-        posted_at: posted,
+        // Relative day labels supply a calendar date, never the scan clock.
+        posted_at: posted.map(|t| t.div_euclid(86_400) * 86_400),
         apply: ApplyChannel::ExternalUrl(url),
         synthetic_title: false,
     })
@@ -158,7 +159,12 @@ pub fn to_post(
 
 /// The company name to show for a tenant.
 pub fn company_for(t: &Target) -> String {
-    pretty_slug(&t.tenant)
+    match t.tenant.as_str() {
+        "redhat" => "Red Hat".into(),
+        "motorolasolutions" => "Motorola Solutions".into(),
+        "crowdstrike" => "CrowdStrike".into(),
+        _ => pretty_slug(&t.tenant),
+    }
 }
 
 #[cfg(test)]

@@ -18,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 KEY = secrets.token_hex(32)
 TOPIC = secrets.token_hex(16)
 jobs, details, pushes = [], [], []
+requests = []
+published = int(time.time()) - 2 * 86400
+release_time = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(published))
 ASHBY_APPLY = "https://jobs.ashbyhq.com/delta/gateway/application"
 
 
@@ -43,6 +46,39 @@ class Fixture(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self):
+        if self.path.startswith("/oracle/recruitingCEJobRequisitions?"):
+            assert "locationId=300000000106947" in self.path
+            post = dict(Id="543", Title="Software Development Engineer II", PostedDate=release_time[:10],
+                        PrimaryLocationCountry="IN")
+            return self.reply({"items": [{"TotalJobsCount": 4,
+                "requisitionList": [post, None, post, dict(post, Id="111", PrimaryLocationCountry="US")]}]})
+        if self.path.startswith("/oracle/recruitingCEJobRequisitionDetails/543?"):
+            requests.append("Oracle")
+            return self.reply(dict(Id="543", Title="Software Development Engineer II", PrimaryLocation="Noida",
+                PrimaryLocationCountry="IN", ExternalPostedStartDate=release_time,
+                ExternalDescriptionStr="<p>Build distributed systems in C with Kafka</p>",
+                ExternalQualificationsStr="4+ years of experience",
+                InternalQualificationsStr="Private field must never appear"))
+        if self.path.startswith("/smart/"):
+            posting = dict(id="44", name="Software Engineer 2-4 years", releasedDate=release_time,
+                           company=dict(name="Foxtrot", identifier="Foxtrot"),
+                           location=dict(country="in", city="Pune", hybrid=True))
+            if self.path.startswith("/smart/Foxtrot/postings?"):
+                requests.append("search")
+                assert parse_qs(urlsplit(self.path).query)["country"] == ["in"]
+                if requests.count("search") > 1:
+                    self.send_response(429)
+                    self.send_header("Retry-After", "7200")
+                    self.end_headers()
+                    return
+                return self.reply(dict(totalFound=4, content=[posting, posting, {},
+                    dict(posting, id="47", releasedDate="2019-04-23T05:30:00Z")]))
+            assert self.path == "/smart/Foxtrot/postings/44"
+            requests.append("SmartRecruiters")
+            return self.reply(dict(posting, active=True, visibility="PUBLIC",
+                postingUrl="https://jobs.smartrecruiters.com/Foxtrot/44-job", applyUrl="javascript:invalid",
+                jobAd={"sections":{"jobDescription":{"text":"<p>Design distributed services</p>"},
+                                   "qualifications":{"text":"<li>Rust and Golang</li>"}}}))
         if self.path.startswith("/amazon?"):
             query = parse_qs(urlsplit(self.path).query)
             assert query["normalized_country_code[]"] == ["IND"]
@@ -95,13 +131,14 @@ def exercise(folder, server):
     config = (ROOT / "config.render.toml").read_text()
     config = config[:config.index("[[crawl.linkedin_queries]]")] + config[config.index("[linkedin_voyager]"):]
     (folder / "config.toml").write_text(config.replace("https://ntfy.sh", server))
-    for source, name in dict(greenhouse="demo", lever="lever", ashby="delta", workday="").items():
+    for source, name in dict(greenhouse="demo", lever="lever", ashby="delta", smartrecruiters="Foxtrot", workday="").items():
         (folder / f"{source}.txt").write_text(name)
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         addr = f"127.0.0.1:{sock.getsockname()[1]}"
     origin = "http://" + addr
-    env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_GREENHOUSE_BASE=server,
+    env = dict(RADAR_COMPANIES_DIR=str(folder), RADAR_ORACLE_BASE=server + "/oracle", RADAR_GREENHOUSE_BASE=server,
+               RADAR_SMARTRECRUITERS_BASE=server + "/smart",
                RADAR_LEVER_BASE=server, RADAR_ASHBY_BASE=server, RADAR_AMAZON_URL=server+"/amazon", RADAR_LI_GUEST_BASE=server+"/guest",
                RADAR_BIND=addr, RADAR_BASE_URL=origin,
                RADAR_ACCESS_SHA256=hashlib.sha256(KEY.encode()).hexdigest())
@@ -141,7 +178,7 @@ def exercise(folder, server):
                 state = request("/api/bootstrap?hours=1")
                 boards = {s["name"]: s for s in state["status"]["sources"]}
                 if (all(boards[name]["last_run"] and not boards[name]["running"]
-                        for name in ("amazon", "ashby", "greenhouse", "lever"))
+                        for name in ("amazon", "ashby", "greenhouse", "lever", "smartrecruiters", "oracle"))
                         and (not boot or len(pushes) >= 2)):
                     break
                 time.sleep(0.05)
@@ -151,8 +188,38 @@ def exercise(folder, server):
             assert boards["ashby"]["last_success"]
             rows = state["radar"]["items"]
             assert len(rows) == (2 if boot == 0 else 4), [(r["company"], r["title"]) for r in rows]
-            assert state["radar"]["weekly_matching"] == len(rows) + 2
+            assert state["radar"]["weekly_matching"] == len(rows) + 4
+            for source, language in (("smartrecruiters", "Rust"), ("oracle", "C")):
+                posted = request(f"/api/radar?hours=1&source={source}")
+                assert posted["breakdown"]["posted"] == 0 and posted["breakdown"]["discovered"] == 1
+                assert not posted["items"]
+                discovered = request(f"/api/radar?time=found&hours=1&source={source}")
+                assert discovered["matching"] == 1
+                card = discovered["items"][0]
+                assert card["posted_at"] == published < card["detected_at"]
+                assert card["has_posting_time"] and language in card["tags"]
+                assert card["apply_target"] == card["url"] and "Private field" not in card["excerpt"]
+                if source == "smartrecruiters":
+                    assert card["work_mode"] == "hybrid" and card["years"] == "2–4 yrs", (card["work_mode"], card["years"])
+                    assert not card["sde2"]
+                    assert state["profile_years"] == 3.5 and not card["dimensions"]
+                    if boot == 0:
+                        first_seen = card["detected_at"]
+                    else:
+                        assert card["detected_at"] == first_seen
+            assert requests.count("Oracle") == requests.count("SmartRecruiters") == 1
+            assert requests.count("search") == min(boot+1,2)
+            assert boards["smartrecruiters"]["rate_limited"] == (boot > 0)
             assert boards["amazon"]["fetched"] == 52
+            sde = request("/api/radar?hours=168&sde2=1")
+            assert sde["matching"] == sde["breakdown"]["sde2"] == 1
+            assert sde["items"][0]["sde2"] and sde["items"][0]["level"] == "mid"
+            assert request("/api/radar?hours=168&q=SDE-2")["matching"] == 1
+            assert request("/api/radar?hours=168&sde2=1&language=Rust")["matching"] == 0
+            family = request("/api/radar?hours=168&language=C%2FC%2B%2B")
+            assert family["matching"] == family["language_counts"]["C/C++"] == 4
+            assert request("/api/radar?hours=168&q=C")["matching"] == 1
+            assert request("/api/radar?hours=168&q=C%2B%2B")["matching"] == 3
             assert not request("/api/radar?hours=24&source=amazon")["items"]
             week = request("/api/radar?hours=168&source=amazon")
             assert len(week["items"]) == 2

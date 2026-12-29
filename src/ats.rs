@@ -57,7 +57,7 @@ pub struct Profile {
     /// Total professional experience. The single most load-bearing number here,
     /// which is why the settings page lets you simply type it: you know it
     /// exactly, and no extraction beats being told.
-    pub years: Option<i64>,
+    pub years: Option<f64>,
     /// Where you sit on the ladder — see `enrich::LEVELS`.
     pub level: Option<String>,
     /// The kinds of engineering you have actually done, most recent first.
@@ -84,15 +84,15 @@ impl Profile {
     /// of every comparison speak one vocabulary — which is the whole reason
     /// this can be compared at all. Level and role come from the title words a
     /// resume uses about itself.
-    pub fn from_resume(text: &str, stated_years: Option<i64>) -> Profile {
+    pub fn from_resume(text: &str, stated_years: Option<f64>) -> Profile {
         let hay = text.to_lowercase();
         let sections = resume_sections(&hay);
         let work = &sections.employment;
         let tenure = Tenure::read(work);
         let years = stated_years
             .or(tenure.years)
-            .or_else(|| crate::enrich::years(work).0)
-            .or_else(|| crate::enrich::years(&sections.summary).0);
+            .or_else(|| crate::enrich::years(work).0.map(|v| v as f64))
+            .or_else(|| crate::enrich::years(&sections.summary).0.map(|v| v as f64));
         let mut roles = roles_from(work);
         if roles.is_empty() {
             roles = roles_from(&format!("{}\n{}", sections.summary, sections.projects));
@@ -119,7 +119,9 @@ impl Profile {
     /// caller falls back to the lexical scorer rather than producing a
     /// confident-looking number from nothing.
     pub fn is_usable(&self) -> bool {
-        !self.stack.is_empty() || self.years.is_some()
+        // Experience alone can filter openings. Without any résumé evidence
+        // the lexical scorer remains the fairer way to assess skills.
+        !self.stack.is_empty() || (self.years.is_some() && !self.roles.is_empty())
     }
 
     /// Whether this is an engineer's resume, which is what licenses ruling a
@@ -278,7 +280,7 @@ fn dates_on(line: &str) -> (Vec<i64>, bool) {
 
 #[derive(Default)]
 struct Tenure {
-    years: Option<i64>,
+    years: Option<f64>,
     by_language: BTreeMap<String, i64>,
 }
 
@@ -312,7 +314,7 @@ impl Tenure {
             }
         }
         Self {
-            years: Some((months + 6) / 12),
+            years: Some(crate::search::round_years(months as f64 / 12.0)),
             by_language: by_language
                 .into_iter()
                 .map(|(tag, ranges)| (tag, merged_months(ranges)))
@@ -372,12 +374,12 @@ fn roles_from(work: &str) -> Vec<String> {
 /// section can only raise the answer, never lower it: someone with three years
 /// who is already a tech lead is a tech lead, but nobody is junior because the
 /// word appears in a sentence about mentoring juniors.
-fn level_from(work: &str, years: Option<i64>) -> Option<String> {
+fn level_from(work: &str, years: Option<f64>) -> Option<String> {
     let from_years = years.map(|y| match y {
-        y if y <= 1 => "junior",
-        2..=4 => "mid",
-        5..=7 => "senior",
-        8..=11 => "staff",
+        y if y < 2.0 => "junior",
+        y if y < 5.0 => "mid",
+        y if y < 8.0 => "senior",
+        y if y < 12.0 => "staff",
         _ => "principal",
     });
     let claimed = crate::enrich::LEVELS
@@ -601,8 +603,8 @@ pub fn assess(
     };
     let experience_gap = match profile.years {
         Some(have) => {
-            facts.years_min.is_some_and(|min| have < min)
-                || facts.years_max.is_some_and(|max| have > max)
+            facts.years_min.is_some_and(|min| have < min as f64)
+                || facts.years_max.is_some_and(|max| have > max as f64)
         }
         None => facts.years_min.is_some() || facts.years_max.is_some(),
     };
@@ -713,6 +715,12 @@ impl Requirements {
         let structured = !req.required.is_empty() || !req.preferred.is_empty();
         use crate::enrich::Requirement::*;
         let body = post.body.to_lowercase();
+        // A slash is common shorthand for either language. Explicit "C and C++"
+        // still requires both, and C alone never implies C++ experience.
+        let pair = format!("{}\n{}", post.title.to_lowercase(), body).replace(' ', "");
+        if (pair.contains("c/c++") || pair.contains("c++/c")) && !body.contains("c and c++") {
+            req.alternatives.push(vec!["C".into(), "C++".into()]);
+        }
         for (line, kind) in crate::enrich::clauses(&body) {
             // A conjunction separates independent requirements. "Go or Rust
             // and Python" still needs Python. "Hybrid or remote" is unrelated.
@@ -964,7 +972,7 @@ fn years_fit(
     // The 'all experience levels' view and Saved can include roles outside
     // the profile range. A minimum alone cannot establish a fit there.
     if let (Some(have), Some(max)) = (p.years, f.years_max) {
-        if have > max {
+        if have > max as f64 {
             return Dimension {
                 name: "years".into(),
                 fit: 0.55,
@@ -986,30 +994,26 @@ fn years_fit(
         };
     };
 
-    let gap = want - have;
+    let gap = crate::search::round_years(want as f64 - have);
+    // Interpolate between whole years so a six-month gap receives partial credit.
     let fit = match gap {
-        g if g <= 0 => {
-            // Comfortably over is not better than meeting it, and far over
-            // starts to read as overqualified — a real reason for silence.
-            if have >= want + 7 {
-                0.85
-            } else {
-                1.0
-            }
-        }
-        1 => 0.8,
-        2 => 0.55,
-        3 => 0.3,
-        _ => 0.1,
+        g if g <= -7.0 && f.years_max.is_none() => 0.85,
+        g if g <= 0.0 => 1.0,
+        g if g <= 1.0 => 1.0 - 0.2 * g,
+        g if g <= 3.0 => 0.8 - 0.25 * (g - 1.0),
+        g => (0.3 - 0.2 * (g - 3.0)).max(0.1),
     };
 
-    let label = format!("{want}+ years");
-    if gap <= 0 {
-        met.push(label);
+    let label = f.years_max.map_or_else(
+        || format!("{want}+ years"),
+        |max| format!("{want}–{max} years"),
+    );
+    if gap <= 0.0 {
+        met.push(label.clone());
     } else {
         missing.push(format!(
             "{gap} more year{}",
-            if gap == 1 { "" } else { "s" }
+            if gap == 1.0 { "" } else { "s" }
         ));
     }
 
@@ -1018,8 +1022,8 @@ fn years_fit(
         fit,
         weight: W_YEARS,
         note: match gap {
-            g if g <= 0 => format!("wants {want}, you have {have}"),
-            g => format!("wants {want}, you have {have} — {g} short"),
+            g if g <= 0.0 => format!("{label} required, you have {have}"),
+            g => format!("{label} required, you have {have} ({g} short)"),
         },
     }
 }
@@ -1322,7 +1326,7 @@ mod tests {
     /// A backend engineer with three years and a Go/Postgres/Kafka stack.
     fn candidate() -> Profile {
         Profile {
-            years: Some(3),
+            years: Some(3.0),
             work_stack: ["Go", "Postgres", "Kafka", "Docker"]
                 .map(String::from)
                 .to_vec(),
@@ -1362,7 +1366,7 @@ mod tests {
             Engineer, Jan 2023 - Jan 2025\nDesigned Golang APIs.\n\
             Projects\nRust web service June 2015 - August 2022\n\
             Technical skills: Go, Rust, C++17\nEducation\nSchool 2018-2021",None);
-        assert_eq!(p.years, Some(3));
+        assert_eq!(p.years, Some(3.0));
         assert_eq!(p.role_months["Go"], 36);
         assert_eq!(p.level.as_deref(), Some("mid"));
         assert!(p.project_stack.contains(&"Rust".into()));
@@ -1423,7 +1427,7 @@ mod tests {
             &settings(),
             None,
         );
-        assert_eq!(profile.years, Some(3));
+        assert_eq!(profile.years, Some(3.0));
         assert!(a.reason.contains("12 months"), "{a:?}");
         assert_ne!(a.verdict.as_deref(), Some("apply"));
         assert!(language_duration("3 years of engineering experience using rust").is_none());
@@ -1795,7 +1799,7 @@ mod tests {
         // Ten years against a two-year req is a real reason for silence, and
         // pretending otherwise fills the board with roles that will not reply.
         let senior = Profile {
-            years: Some(12),
+            years: Some(12.0),
             ..candidate()
         };
         let f = facts("backend", "mid", 2, &["Go"]);
@@ -1813,6 +1817,7 @@ mod tests {
     #[test]
     fn an_unusable_profile_is_recognised_rather_than_scored() {
         assert!(!Profile::default().is_usable());
+        assert!(!Profile::from_resume("", Some(3.5)).is_usable());
         assert!(candidate().is_usable());
     }
 
@@ -1820,7 +1825,7 @@ mod tests {
     fn resume_evidence_and_explicit_priorities_change_the_ranking() {
         let resume = Profile::from_resume(
             "Experience\nBackend engineer using Golang and Kafka\nSkills\nGo, Rust, Kafka",
-            Some(3),
+            Some(3.0),
         );
         assert!(resume.stack.contains(&"Rust".into()));
         assert!(!resume.work_stack.contains(&"Rust".into()));
@@ -1897,7 +1902,7 @@ mod tests {
         assert_eq!(p.level.as_deref(), Some("senior"));
         assert!(p.roles.contains(&"backend".to_string()), "{:?}", p.roles);
         assert!(p.has("Go") && p.has("Kafka"));
-        assert_eq!(p.years, Some(6));
+        assert_eq!(p.years, Some(6.0));
     }
 
     /// The shape of a real resume, with the parts that used to mislead the
@@ -1936,7 +1941,7 @@ St. Michael's Sr. Sec. School (CBSE), Class XII: 93%   Class X: 10.0 CGPA   2017
         // Three jobs: 14 + 12 + 7 months, with a gap that is not counted.
         // The degree's four years sit one heading below and must not be.
         let p = Profile::from_resume(RESUME, None);
-        assert_eq!(p.years, Some(3), "{p:?}");
+        assert_eq!(p.years, Some(2.75), "{p:?}");
     }
 
     #[test]
@@ -2004,7 +2009,7 @@ St. Michael's Sr. Sec. School (CBSE), Class XII: 93%   Class X: 10.0 CGPA   2017
 
     #[test]
     fn the_job_he_is_actually_looking_for_scores_like_it() {
-        let p = Profile::from_resume(RESUME, None);
+        let p = Profile::from_resume(RESUME, Some(3.5));
         let a = assess(
             &p,
             &facts(
@@ -2026,10 +2031,73 @@ St. Michael's Sr. Sec. School (CBSE), Class XII: 93%   Class X: 10.0 CGPA   2017
     }
 
     #[test]
+    fn grouped_search_does_not_claim_experience_in_both_languages() {
+        let p = Profile::from_resume(
+            "Experience\nBackend Engineer using C++17 and Kafka",
+            Some(3.5),
+        );
+        assert!(!p.stack.iter().any(|t| t == "C"));
+        let eval = |title| {
+            let post = post(
+                title,
+                "Backend APIs with Kafka. 2–4 years.",
+                "Gurugram, India",
+            );
+            assess(
+                &p,
+                &crate::enrich::heuristic(&post),
+                &post,
+                &settings(),
+                None,
+            )
+        };
+        assert!(eval("C Developer").missing.contains(&"C".to_string()));
+        assert!(!eval("C/C++ Developer").missing.contains(&"C".to_string()));
+        assert!(eval("C and C++ Developer")
+            .missing
+            .contains(&"C".to_string()));
+    }
+
+    #[test]
+    fn three_and_a_half_years_meets_two_to_four_and_is_close_to_four_plus() {
+        let p = Profile::from_resume(RESUME, Some(3.5));
+        assert_eq!(p.level.as_deref(), Some("mid"));
+        for title in [
+            "Software Engineer 2-4 years",
+            "SDE II (2–4 yrs)",
+            "Software Engineer II, 2 to 4 years",
+        ] {
+            let post = post(
+                title,
+                "Backend APIs with Go, Kafka and Postgres.",
+                "Gurugram, India",
+            );
+            let f = crate::enrich::heuristic(&post);
+            assert_eq!((f.years_min, f.years_max), (Some(2), Some(4)));
+            assert_eq!(f.level.is_some(), crate::enrich::sde2_title(title));
+            let a = assess(&p, &f, &post, &settings(), None);
+            assert_eq!(a.dimensions[1].fit, 1.0);
+            assert!(a.met.contains(&"2–4 years".into()));
+            assert!(a.dimensions[1].note.contains("3.5"));
+            assert_eq!(a.verdict.as_deref(), Some("apply"), "{a:?}");
+        }
+        let a = assess(
+            &p,
+            &facts("backend", "mid", 4, &["Go", "Kafka"]),
+            &post("SDE-2", "Go and Kafka", "Gurugram, India"),
+            &settings(),
+            None,
+        );
+        assert_eq!(a.dimensions[1].fit, 0.9);
+        assert!(a.missing.contains(&"0.5 more years".into()));
+        assert_eq!(a.verdict.as_deref(), Some("stretch"));
+    }
+
+    #[test]
     fn a_stated_year_count_beats_whatever_the_resume_says() {
         // You know your own number. No extraction beats being told.
-        let p = Profile::from_resume("… 6 years of experience …", Some(3));
-        assert_eq!(p.years, Some(3));
+        let p = Profile::from_resume("… 6 years of experience …", Some(3.0));
+        assert_eq!(p.years, Some(3.0));
     }
 
     /// Facts as a model returns them: the requirement split the heuristics

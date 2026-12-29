@@ -225,13 +225,18 @@ function RadarView({
       />
 
       {updating ? <Skeleton rows={3} /> : radar.items.length === 0 ? (
-        <Empty title={`No matches in the last ${filters.hours === 168 ? '7 days' : filters.hours === 72 ? '3 days' : filters.hours + 'h'}.`}>
-          {filters.time === 'posted' && filters.hours === 1 && (
-            <button className="block w-full pb-2 text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, time: 'found' })}>
-              Include jobs first found in the last hour
+        <Empty title={filters.outsideExperience ? "No excluded jobs in this window." : `No matches in the last ${filters.hours === 168 ? '7 days' : filters.hours === 72 ? '3 days' : filters.hours + 'h'}.`}>
+          {filters.sde2 && (
+            <button className="block w-full pb-2 text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, sde2: false })}>
+              Remove SDE-2 filter
             </button>
           )}
-          {radar.weekly_matching === 0 && (
+          {filters.time === 'posted' && radar.breakdown.discovered > 0 && (
+            <button className="block w-full pb-2 text-sky-300 hover:underline" onClick={() => setFilters({ ...filters, time: 'found' })}>
+              View jobs discovered in this window ({radar.breakdown.discovered})
+            </button>
+          )}
+          {!filters.outsideExperience && radar.weekly_matching === 0 && (
             <div>
               {filters.hours < 168 && <p className="pb-2">No matches for these filters in the last 7 days.</p>}
               <button className="text-sky-300 hover:underline" onClick={editSearch}>Review search preferences</button>

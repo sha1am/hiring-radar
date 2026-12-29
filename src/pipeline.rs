@@ -1,4 +1,4 @@
-use crate::model::{now, RawPost, Tier};
+use crate::model::{RawPost, Tier};
 use crate::resume::tokenize;
 use crate::score::{priority, LexicalScorer, Scorer};
 use crate::state::AppState;
@@ -17,6 +17,7 @@ pub async fn ingest(
     post: RawPost,
     backfill: bool,
     repair: Option<db::DetailHistory>,
+    discovered: i64,
 ) -> anyhow::Result<Outcome> {
     let backfill = backfill || repair.is_some();
     // 1. Is this actually a hiring post?
@@ -124,18 +125,16 @@ pub async fn ingest(
     //    still a Go role you wanted to see — so the instant list is checked
     //    against the technologies named in the posting and, when it hits, the
     //    posting skips the floor and the settling window entirely.
-    let watched = live
-        .instant_stack
-        .iter()
-        .find(|w| facts.stack.iter().any(|t| t.eq_ignore_ascii_case(w.trim())));
+    let watched = live.instant_stack.iter().find(|w| {
+        facts
+            .stack
+            .iter()
+            .any(|t| crate::tags::language_matches(w.trim(), t))
+    });
 
     // Keep explicitly searched engineering matches on Radar even if their fit
     // is low. This is independent from instant delivery and the alert floor.
-    let search_match = live
-        .search
-        .languages
-        .iter()
-        .any(|lang| facts.stack.contains(lang))
+    let search_match = live.search.matches_language(&facts.stack)
         && (live.search.countries.is_empty()
             || live
                 .search
@@ -149,7 +148,7 @@ pub async fn ingest(
         None => return Ok(Outcome::BelowFloor { score }),
     };
 
-    let detected = repair.map_or_else(now, |h| h.first_seen);
+    let detected = repair.map_or(discovered, |h| h.first_seen);
     let prio = priority(score, post.posted_at, detected, detected);
     // Settling exists to release the best of a batch rather than the first of
     // it. For a watched technology there is nothing to choose between.
@@ -328,10 +327,12 @@ pub async fn rescore_all(state: &AppState) -> anyhow::Result<usize> {
         // The instant list is re-read here too: adding "rust" to it should
         // light up the Rust roles already on the board, not only the next ones
         // to arrive.
-        let instant = live
-            .instant_stack
-            .iter()
-            .any(|w| facts.stack.iter().any(|t| t.eq_ignore_ascii_case(w.trim())));
+        let instant = live.instant_stack.iter().any(|w| {
+            facts
+                .stack
+                .iter()
+                .any(|t| crate::tags::language_matches(w.trim(), t))
+        });
 
         if (a.score - c.score).abs() > 0.05 || c.verdict != a.verdict {
             changed += 1;

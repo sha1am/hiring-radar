@@ -5,24 +5,29 @@ use serde::{Deserialize, Serialize};
 
 /// How far outside the advertised range a profile can be for discovery.
 /// Assessment still uses the applicant's actual experience.
-pub const EXPERIENCE_MARGIN: i64 = 2;
+pub const EXPERIENCE_MARGIN: f64 = 2.0;
+
+// Keep résumé months and half years without showing floating-point tails in the UI.
+pub fn round_years(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub struct ExperienceBand {
-    pub min: i64,
-    pub max: i64,
+    pub min: f64,
+    pub max: f64,
 }
 
 impl ExperienceBand {
-    pub fn around(years: i64) -> Self {
+    pub fn around(years: f64) -> Self {
         Self {
-            min: (years - EXPERIENCE_MARGIN).max(0),
-            max: years + EXPERIENCE_MARGIN,
+            min: round_years((years - EXPERIENCE_MARGIN).max(0.0)),
+            max: round_years(years + EXPERIENCE_MARGIN),
         }
     }
 
     pub fn overlaps(self, min: Option<i64>, max: Option<i64>) -> bool {
-        min.is_none_or(|n| n <= self.max) && max.is_none_or(|n| n >= self.min)
+        min.is_none_or(|n| n as f64 <= self.max) && max.is_none_or(|n| n as f64 >= self.min)
     }
 }
 
@@ -51,7 +56,7 @@ impl Search {
         Self {
             countries: vec!["IN".into()],
             experience: Experience::Profile,
-            languages: vec!["C++".into(), "Go".into(), "Rust".into()],
+            languages: vec![crate::tags::C_GROUP.into(), "Go".into(), "Rust".into()],
         }
     }
 
@@ -63,15 +68,25 @@ impl Search {
             }
         }
         for language in &mut self.languages {
-            *language = crate::tags::language_label(language)
+            *language = match crate::tags::language_label(language)
                 .ok_or("Unknown programming language")?
-                .to_string();
+            {
+                "C" | "C++" => crate::tags::C_GROUP.to_owned(),
+                other => other.to_owned(),
+            };
         }
         self.countries.sort();
         self.countries.dedup();
         self.languages.sort();
         self.languages.dedup();
         Ok(())
+    }
+
+    pub fn matches_language(&self, tags: &[String]) -> bool {
+        self.languages.iter().any(|lang| {
+            tags.iter()
+                .any(|tag| crate::tags::language_matches(lang, tag))
+        })
     }
 
     /// Keep the configured custom searches when no filters are active.
@@ -91,13 +106,12 @@ impl Search {
         let mut terms: Vec<_> = self
             .languages
             .iter()
-            .map(|lang| {
-                let term = if lang == "Go" {
-                    "Golang"
-                } else {
-                    lang.as_str()
-                };
-                format!("{term} engineer")
+            .map(|lang| match lang.as_str() {
+                "Go" => "Golang engineer".to_owned(),
+                crate::tags::C_GROUP => {
+                    r#""C++" OR "Embedded C" OR "C Developer" OR "C programming""#.to_owned()
+                }
+                term => format!("{term} engineer"),
             })
             .collect();
         if terms.is_empty() {
@@ -111,6 +125,13 @@ impl Search {
                     location: location.to_string(),
                 });
             }
+        }
+        // A title search joins the India rotation without increasing the request rate.
+        if self.countries.iter().any(|c| c == "IN") {
+            queries.push(Query {
+                keywords: r#""SDE II" OR "SDE 2" OR "Software Engineer II""#.into(),
+                location: "India".into(),
+            });
         }
         queries
     }
@@ -127,14 +148,14 @@ mod tests {
 
     #[test]
     fn experience_band_includes_both_edges_and_stops_at_zero() {
-        let band = ExperienceBand::around(3);
-        assert_eq!((band.min, band.max), (1, 5));
+        let band = ExperienceBand::around(3.0);
+        assert_eq!((band.min, band.max), (1.0, 5.0));
         assert!(band.overlaps(Some(1), Some(2)));
         assert!(band.overlaps(Some(5), Some(8)));
         assert!(!band.overlaps(None, Some(0)));
         assert!(!band.overlaps(Some(6), None));
-        let starter = ExperienceBand::around(0);
-        assert_eq!((starter.min, starter.max), (0, 2));
+        let starter = ExperienceBand::around(0.0);
+        assert_eq!((starter.min, starter.max), (0.0, 2.0));
     }
 
     #[test]
@@ -146,14 +167,20 @@ mod tests {
                 .iter()
                 .map(|q| q.keywords.as_str())
                 .collect::<Vec<_>>(),
-            ["C++ engineer", "Golang engineer", "Rust engineer"]
+            [
+                r#""C++" OR "Embedded C" OR "C Developer" OR "C programming""#,
+                "Golang engineer",
+                "Rust engineer",
+                r#""SDE II" OR "SDE 2" OR "Software Engineer II""#
+            ]
         );
     }
 
     #[test]
     fn aliases_are_normalized_and_invalid_filters_never_silently_broaden() {
         let mut s = Search::india();
-        s.languages.push("golang".into());
+        s.languages
+            .extend(["golang".into(), "C".into(), "C++".into()]);
         s.validate().unwrap();
         assert_eq!(s, Search::india());
         s.countries.push("ZZ".into());

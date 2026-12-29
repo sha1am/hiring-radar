@@ -16,7 +16,7 @@ const SORTS: [SortKey, string, string][] = [
 
 const TIMELINES: [F['time'], string, string][] = [
   ['posted', 'Posted', 'Use the posting date supplied by the source'],
-  ['found', 'Found', 'Use the time Hiring Radar first found the listing'],
+  ['found', 'Discovered', 'Use the time Hiring Radar first found the listing'],
 ]
 
 const WINDOWS: [number, string, string][] = [
@@ -118,11 +118,11 @@ function ChipRow({
   )
 }
 
-function MatchCounts({ counts, total, excluded, dismissed, editSearch }: {
+function MatchCounts({ counts, total, dismissed, editSearch, outside }: {
   counts: RadarPage['breakdown']
   total: number
-  excluded: number
   dismissed: boolean
+  outside: boolean
   editSearch: () => void
 }) {
   const stages: [string, number][] = [
@@ -130,15 +130,15 @@ function MatchCounts({ counts, total, excluded, dismissed, editSearch }: {
     ['After country selection', counts.in_country],
     ['After language selection', counts.in_language],
     ['In this time window', counts.in_window],
-    ['After other Radar filters', total + excluded],
-    ['After experience filter', total],
+    ['After other Radar filters', counts.before_experience],
+    [outside ? 'Outside your saved experience range' : 'After experience filter', total],
   ]
   return (
     <details className="text-xs text-slate-400">
       <summary className="cursor-pointer select-none hover:text-sky-200">
         <span className="font-medium text-sky-300">How filters affect results</span>
         {counts.nearby > 0 && <span> · {counts.nearby} extra {counts.nearby === 1 ? 'match' : 'matches'} with ±2 years</span>}
-        {excluded > 0 && <span> · {excluded} hidden by experience</span>}
+
       </summary>
       <div className="mt-2 rounded-lg border border-slate-800 bg-slate-900/50 p-3">
         <div className="mb-2 flex items-center justify-between gap-2 text-[11px] uppercase tracking-wide">
@@ -245,6 +245,10 @@ export function FilterBar({
   const set = (patch: Partial<F>) => setFilters({ ...filters, limit: 200, ...patch })
   // Keep an old bookmark removable even after the active search changes.
   const choices = [...new Set(['', ...languages, filters.language])]
+  const timelines = TIMELINES.map(([key, label, hint]): typeof TIMELINES[number] => {
+    const count = key === 'posted' ? breakdown.posted : breakdown.discovered
+    return [key, updating ? label : `${label} ${count}`, hint]
+  })
   const windows = WINDOWS.some(([h]) => h === filters.hours) ? WINDOWS
     : [...WINDOWS, [filters.hours, `${filters.hours}h`, 'Saved window'] as typeof WINDOWS[number]]
       .sort(([a], [b]) => a - b)
@@ -271,8 +275,16 @@ export function FilterBar({
         </div>
       )}
       <div className="flex flex-wrap items-center justify-between gap-2 sm:justify-start">
-        <Segmented options={TIMELINES} value={filters.time} onChange={(time) => set({ time })} />
+        <Segmented options={timelines} value={filters.time} onChange={(time) => set({ time })} />
         <Segmented options={windows} value={filters.hours} onChange={(hours) => set({ hours })} />
+        <button aria-pressed={filters.sde2} onClick={() => set({ sde2: !filters.sde2 })}
+          title="Focus on explicit level-two titles, including SDE II, SDE2 and Software Engineer II"
+          className={`flex min-h-9 items-center gap-2 rounded-lg border px-3 text-xs font-medium ${
+            filters.sde2 ? 'border-sky-400/60 bg-sky-400/15 text-sky-100'
+              : 'border-slate-800 bg-slate-900/50 text-slate-300 hover:border-slate-600'
+          }`}>
+          SDE-2 only <span className="tabular-nums">{updating ? '…' : breakdown.sde2}</span>
+        </button>
         <div className="flex min-w-0 grow basis-full items-center gap-2 sm:basis-64">
           <input
             type="search" aria-label="Search titles, companies, locations and languages"
@@ -399,6 +411,7 @@ export function FilterBar({
                   type="number"
                   min={0}
                   max={50}
+                  step="any"
                   value={filters.yrsHave}
                   onChange={(e) => set({ yrsHave: e.target.value })}
                   className={`${inputClass} w-14`}
@@ -414,7 +427,7 @@ export function FilterBar({
         <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-400" aria-live="polite">
           {updating ? 'Updating matches…' : (
             <span className="font-semibold text-slate-200">
-              {shown !== total && `${shown} of `}{total} {total === 1 ? 'match' : 'matches'}
+              {shown !== total && `${shown} of `}{total} {filters.outsideExperience ? (total === 1 ? 'job' : 'jobs') : (total === 1 ? 'match' : 'matches')}
             </span>
           )}
           {!updating && filters.hours < 168 && weeklyTotal > total && (
@@ -426,16 +439,29 @@ export function FilterBar({
         </div>
         <Segmented options={SORTS} value={filters.sort} onChange={(sort) => set({ sort })} />
       </div>
-      {!updating && <MatchCounts counts={breakdown} total={total} excluded={excludedExperience}
+      {filters.outsideExperience ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-amber-400/10 px-3 py-2 text-xs text-amber-100">
+          <span>Reviewing only jobs excluded by your saved experience filter.</span>
+          <button onClick={() => set({ outsideExperience: false })} className="font-semibold hover:underline">
+            Back to matches →
+          </button>
+        </div>
+      ) : !updating && excludedExperience > 0 && (
+        <button className="block text-left text-xs font-medium text-sky-300 hover:underline"
+          onClick={() => set({ outsideExperience: true })}>
+          Review {excludedExperience} {excludedExperience === 1 ? 'job' : 'jobs'} outside your experience filter →
+        </button>
+      )}
+      {!updating && <MatchCounts outside={filters.outsideExperience} counts={breakdown} total={total}
         dismissed={filters.status === 'dismissed'} editSearch={editSearch} />}
       <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs leading-5 text-slate-400">
         <span className="flex-1 basis-44">
           {filters.time === 'found' ? 'First seen in this window. Jobs may be older.'
-            : filters.hours === 1 ? 'Only listings with a precise source time.'
-              : filters.sort === 'score' ? 'Highest match scores first.' : 'Posting date when available.'}
+            : filters.hours < 24 ? 'Exact source times only. Discovered includes date-only and undated jobs.'
+              : filters.sort === 'score' ? 'Highest match scores first.' : 'Source dates only. Undated jobs appear under Discovered.'}
         </span>
         <div className="flex flex-wrap items-center gap-3">
-          {(n > 0 || filters.language) && (
+          {(n > 0 || filters.language || filters.sde2 || filters.outsideExperience) && (
             <button
               onClick={() => {
                 setQ('')

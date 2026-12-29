@@ -109,7 +109,7 @@ async fn main() -> anyhow::Result<()> {
             // a new field from resetting someone's configuration — so a
             // decision that has to apply to the running instance is written in
             // here, once, and said out loud.
-            if s.migrate() {
+            if s.migrate(cfg.profile.years_experience) {
                 s.sanitize();
                 tracing::info!(
                     version = s.settings_version,
@@ -229,6 +229,28 @@ async fn main() -> anyhow::Result<()> {
             cfg.crawl.target_search_secs.max(600),
         ),
         (
+            Box::new(sources::oracle::Oracle::new(
+                http.clone(),
+                pool.clone(),
+                cfg.server.prune_after_days,
+            )),
+            cfg.crawl
+                .fast_board_secs
+                .unwrap_or(cfg.crawl.broad_search_secs)
+                .max(180),
+        ),
+        (
+            Box::new(sources::smartrecruiters::SmartRecruiters::new(
+                http.clone(),
+                pool.clone(),
+                cfg.server.prune_after_days,
+            )),
+            cfg.crawl
+                .fast_board_secs
+                .unwrap_or(cfg.crawl.broad_search_secs)
+                .max(180),
+        ),
+        (
             Box::new(Ashby::new(
                 http.clone(),
                 pool.clone(),
@@ -269,12 +291,17 @@ async fn main() -> anyhow::Result<()> {
             )),
             cfg.crawl.target_search_secs,
         ),
-        // Workday listings are formal requisitions that sit open for weeks, so
-        // this rides the slow tick. Polling it as often as the feed would mean
-        // hundreds of requests an hour to learn nothing new.
+        // Check the front of Workday boards between full pagination sweeps.
         (
-            Box::new(Workday::new(http.clone(), pool.clone())),
-            cfg.crawl.broad_search_secs,
+            Box::new(Workday::new(
+                http.clone(),
+                pool.clone(),
+                cfg.crawl.broad_search_secs,
+            )),
+            cfg.crawl
+                .target_search_secs
+                .max(600)
+                .min(cfg.crawl.broad_search_secs),
         ),
     ];
 
@@ -490,10 +517,12 @@ impl CrawlProgress {
         let mut changed = false;
         let mut new_match = false;
         let cutoff = model::now() - state.cfg.server.prune_after_days * 86_400;
+        let discovered = batch.discovered_at.unwrap_or_else(model::now);
         let mut posts = batch.posts;
         posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
         for post in posts {
             let urn = post.urn();
+            let discovered = batch.listed_at.get(&urn).copied().unwrap_or(discovered);
             let repair = batch.repairs.get(&urn).copied();
             if post
                 .posted_at
@@ -503,7 +532,7 @@ impl CrawlProgress {
                 continue;
             }
             if repair.is_none() {
-                match db::record_seen(&state.pool, &urn, name, backfill).await {
+                match db::record_seen(&state.pool, &urn, name, backfill, discovered).await {
                     Ok(true) => {}
                     Ok(false) => continue,
                     Err(e) => {
@@ -514,7 +543,7 @@ impl CrawlProgress {
                 }
             }
             let read_detail = name == "workday" && !post.body.trim().is_empty();
-            match pipeline::ingest(state, post, backfill, repair).await {
+            match pipeline::ingest(state, post, backfill, repair, discovered).await {
                 Err(e) => {
                     self.failed = true;
                     // Allow retry without dropping a candidate already inserted.

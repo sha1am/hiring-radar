@@ -83,3 +83,10 @@ philips:wd3:jobs-and-careers                  # Philips — Bengaluru, Pune
 # Tech Mahindra, LTIMindtree, Mphasis, Flipkart, Zomato, Swiggy, PhonePe, Paytm,
 # Freshworks, ServiceNow, Western Digital, Intuit, Honeywell, Siemens, Uber.
 # See companies/UNREACHABLE.md for the rest of the watchlist and why.
+
+# Public sites with India country filters, checked 2026-12-27.
+crowdstrike:wd5:crowdstrikecareers
+redhat:wd5:jobs
+cadence:wd1:External_Careers
+motorolasolutions:wd5:Careers
+trimble:wd1:TrimbleCareers

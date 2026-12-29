@@ -5,6 +5,7 @@ titles      = ["backend engineer", "software engineer", "sde", "platform enginee
 keywords    = ["go", "golang", "rust", "kafka", "postgres", "kubernetes", "distributed systems", "microservices"]
 locations   = ["gurugram", "gurgaon", "bengaluru", "bangalore", "delhi", "noida"]
 remote_ok   = true
+years_experience = 3.5
 seniority   = ["mid", "senior", "sde 2", "sde-2", "ii"]
 dealbreakers = ["unpaid", "commission only", "wordpress", "php", "sales executive"]
 

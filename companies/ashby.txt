@@ -11,3 +11,9 @@ litmus
 quadric
 ciroos
 trailhq
+
+# Public boards with India openings, checked 2026-12-27.
+clickhouse
+deepgram
+elevenlabs
+notion

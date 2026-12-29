@@ -17,7 +17,15 @@ pub struct Greenhouse {
 
 fn wanted(j: &Job, board: &str, seen: &HashSet<String>, cutoff: i64) -> bool {
     !seen.contains(&RawPost::key(parse::SOURCE, &format!("{board}:{}", j.id)))
-        && crate::timeparse::parse_opt(j.first_published.as_deref()).is_none_or(|t| t >= cutoff)
+        && j.first_published.as_deref().is_none_or(|raw| {
+            // An old but valid timestamp must never turn into an undated job
+            // when it falls outside the generic plausibility check.
+            chrono::DateTime::parse_from_rfc3339(raw)
+                .ok()
+                .map(|t| t.timestamp())
+                .or_else(|| crate::timeparse::parse(raw))
+                .is_some_and(|t| (cutoff..=now()).contains(&t))
+        })
 }
 
 /// Detail and bulk responses can omit metadata present on the listing.
@@ -55,6 +63,7 @@ impl Greenhouse {
         let listings = self.client.jobs(board, false).await?;
         let scanned = listings.jobs.len();
         let mut result = Fetched {
+            discovered_at: Some(now()),
             scanned,
             ..Default::default()
         };
@@ -178,6 +187,8 @@ mod tests {
         assert!(wanted(&j, "a", &seen, now() - 86400));
         seen.insert(RawPost::key("greenhouse", "a:9"));
         assert!(!wanted(&j, "a", &seen, now() - 86400));
+        j.first_published = Some("2019-10-23T15:06:31-04:00".into());
+        assert!(!wanted(&j, "b", &seen, now() - 86400));
         j.first_published = None;
         assert!(wanted(&j, "b", &seen, now() - 3600));
     }

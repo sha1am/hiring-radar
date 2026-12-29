@@ -29,6 +29,8 @@ pub mod common;
 pub mod greenhouse;
 pub mod lever;
 pub mod linkedin;
+pub mod oracle;
+pub mod smartrecruiters;
 pub mod workday;
 
 use crate::model::RawPost;
@@ -53,6 +55,10 @@ pub struct Fetched {
     /// Total examined, including known IDs skipped before fetching descriptions.
     pub scanned: usize,
     pub posts: Vec<RawPost>,
+    /// When the listing page arrived, before any slow detail requests.
+    pub discovered_at: Option<i64>,
+    /// Per-listing times for batches built from multiple pages.
+    pub listed_at: std::collections::HashMap<String, i64>,
     /// Previously seen Workday listings with newly retrieved descriptions.
     pub repairs: std::collections::HashMap<String, crate::db::DetailHistory>,
     /// A skipped detail request (budget, cooldown) never uses up a retry.

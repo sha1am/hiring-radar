@@ -402,7 +402,8 @@ async fn invited_account_shares_one_board_without_becoming_owner() {
         200
     );
     assert_eq!(
-        read_json(&router, &owner, "/api/radar?status=applied").await["items"][0]["status"],
+        read_json(&router, &owner, "/api/radar?time=found&status=applied").await["items"][0]
+            ["status"],
         "applied"
     );
     for (path, body) in [

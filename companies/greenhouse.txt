@@ -53,3 +53,15 @@ purestorage
 netskope
 sumologic
 doordashindia
+
+# India engineering offices and trading firms, checked 2026-12-27.
+imc
+squarepointcapital
+jumptrading
+newrelic
+yugabyte
+fivetran
+falconx
+inmobi
+hackerrank
+mixpanel

@@ -1,0 +1,11 @@
+# Public SmartRecruiters company identifiers, checked for India listings.
+BoschGroup
+AristaNetworks
+WesternDigital
+Freshworks
+Experian
+NielsenIQ
+Eurofins
+Endava
+Intuitive
+Sutherland

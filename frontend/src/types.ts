@@ -53,6 +53,8 @@ export interface Card {
   llm_model: string | null
   status: string
   posted_at: number | null
+  has_posting_time: boolean
+  sde2: boolean
   detected_at: number
   age: string
   tags: string[]
@@ -98,7 +100,11 @@ export interface RadarPage {
     in_country: number
     in_language: number
     in_window: number
+    before_experience: number
+    sde2: number
     nearby: number
+    posted: number
+    discovered: number
   }
   language_counts: Record<string, number>
   all_languages: number
@@ -257,6 +263,9 @@ export interface Settings {
   lever_enabled: boolean
   lever_boards: string[]
   amazon_enabled: boolean
+  oracle_enabled: boolean
+  smartrecruiters_enabled: boolean
+  smartrecruiters_boards: string[]
   ashby_enabled: boolean
   ashby_boards: string[]
   workday_enabled: boolean
@@ -309,7 +318,9 @@ export interface Filters {
   modes: string[]
   regions: string[]
   verdicts: string[]
-  /** "I have N years" — show anything asking for at most N. */
+  outsideExperience: boolean
+  sde2: boolean
+  /** Temporary range centered on the entered experience. */
   yrsHave: string
   sort: SortKey
 }
@@ -330,6 +341,8 @@ export const emptyFilters = (hours: number): Filters => ({
   modes: [],
   regions: [],
   verdicts: [],
+  outsideExperience: false,
+  sde2: false,
   yrsHave: '',
   // A feed by default: "what just landed" is the question you open this with.
   sort: 'newest',

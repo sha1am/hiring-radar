@@ -171,6 +171,8 @@ pub struct CardDto {
     pub status: String,
     pub saved: bool,
     pub posted_at: Option<i64>,
+    pub has_posting_time: bool,
+    pub sde2: bool,
     pub detected_at: i64,
     /// "3m ago". Server-computed because it depends on server time, and a
     /// client clock that is ten minutes out makes every card look stale.
@@ -267,6 +269,8 @@ impl CardDto {
             llm_model: c.llm_model.clone(),
             status: c.status.clone(),
             posted_at: c.posted_at,
+            has_posting_time: c.has_posting_time(),
+            sde2: crate::enrich::sde2_title(&c.title),
             detected_at: c.detected_at,
             age: c.age_str(),
             tags: c
@@ -511,7 +515,7 @@ pub struct Bootstrap {
     pub role: crate::auth::Role,
     pub search: crate::search::Search,
     pub saved: Vec<CardDto>,
-    pub profile_years: Option<i64>,
+    pub profile_years: Option<f64>,
     pub status: StatusDto,
     pub queue: Vec<CardDto>,
     pub radar: RadarPage,
@@ -604,7 +608,7 @@ async fn get_search(State(st): State<AppState>) -> impl IntoResponse {
     Json(serde_json::json!({
         "search": live.search,
         "countries": crate::geo::countries(),
-        "languages": crate::tags::LANGUAGES,
+        "languages": crate::tags::search_languages(),
         "has_resume": live.has_resume(),
         "profile": profile.as_ref(),
         "experience_band": profile.years.map(crate::search::ExperienceBand::around)
@@ -665,6 +669,7 @@ async fn put_settings(
     incoming.settings_version = current.settings_version;
     incoming.greenhouse_boards = current.greenhouse_boards.clone();
     incoming.lever_boards = current.lever_boards.clone();
+    incoming.smartrecruiters_boards = current.smartrecruiters_boards.clone();
     incoming.ashby_boards = current.ashby_boards.clone();
     incoming.workday_sites = current.workday_sites.clone();
     // The resume is uploaded through its own endpoint (it arrives as a PDF and
@@ -893,9 +898,15 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
             .collect()
     };
     let num = |k: &str| get(k).parse::<i64>().ok().filter(|n| (0..=50).contains(n));
-    let band = num("yrs_have").map(crate::search::ExperienceBand::around);
+    let band = get("yrs_have")
+        .parse::<f64>()
+        .ok()
+        .filter(|y| (0.0..=50.0).contains(y))
+        .map(crate::search::ExperienceBand::around);
 
     db::RadarFilter {
+        outside_experience: get("experience") == "outside",
+        sde2: get("sde2") == "1",
         language: crate::tags::language_label(&get("language"))
             .unwrap_or_default()
             .to_owned(),
@@ -916,8 +927,9 @@ fn filter_from(q: &HashMap<String, String>) -> db::RadarFilter {
         regions: list("regions"),
         verdicts: list("verdicts"),
         // Bookmarked "I have N years" searches use the same tolerance as Search.
-        years_max_wanted: band.map(|b| b.max),
-        years_min_wanted: num("yrs_min").max(band.map(|b| b.min)),
+        // Advertised bounds are whole years. Round inwards only for those comparisons.
+        years_max_wanted: band.map(|b| b.max.floor() as i64),
+        years_min_wanted: num("yrs_min").max(band.map(|b| b.min.ceil() as i64)),
         sort: db::Sort::parse(&get("sort")),
     }
 }
@@ -1091,6 +1103,7 @@ fn settings_dto(live: &Settings) -> SettingsDto {
         ("greenhouse", &live.greenhouse_boards),
         ("lever", &live.lever_boards),
         ("ashby", &live.ashby_boards),
+        ("smartrecruiters", &live.smartrecruiters_boards),
         ("workday", &live.workday_sites),
     ]
     .into_iter()
@@ -1324,7 +1337,7 @@ mod tests {
                 .iter()
                 .map(|l| l.kind.as_str())
                 .collect::<Vec<_>>(),
-            ["greenhouse", "lever", "ashby", "workday"]
+            ["greenhouse", "lever", "ashby", "smartrecruiters", "workday"]
         );
         assert!(dto.company_lists.iter().all(|l| l.read_only));
         assert!(dto.company_lists.iter().all(|l| !l.note.is_empty()));

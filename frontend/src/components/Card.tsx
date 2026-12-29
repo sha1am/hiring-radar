@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { Card as CardT } from '../types'
 import { dismissCandidate, getDescription, markApplied, saveDraft, sendCandidate, setSaved } from '../api'
-import { Breakdown, Button, Dotted, Score, TIER_ACCENT, VerdictBadge, languageLabel, inputClass, rankOf } from '../ui'
+import { Breakdown, Button, Dotted, Score, TIER_ACCENT, VerdictBadge, languageLabel, individualLanguages, inputClass, rankOf } from '../ui'
 
 /// What a posting *is*, as a phrase rather than a row of chips.
 ///
@@ -72,11 +72,34 @@ function InstantDot({ what }: { what: string }) {
   )
 }
 
-function foundAge(seconds: number) {
-  if (seconds < 60) return 'just now'
-  if (seconds < 3600) return `${Math.floor(seconds / 60)}m ago`
-  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h ago`
-  return `${Math.floor(seconds / 86400)}d ago`
+const localTime = new Intl.DateTimeFormat(undefined, {
+  day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit',
+})
+// Preserve the employer's calendar date even in a negative UTC offset.
+const sourceDate = new Intl.DateTimeFormat(undefined, { day: 'numeric', month: 'short', timeZone: 'UTC' })
+
+function JobDates({ card, found = false }: { card: CardT; found?: boolean }) {
+  const discovered = new Date(card.detected_at * 1000)
+  const posted = card.posted_at === null ? null : new Date(card.posted_at * 1000)
+  const timed = card.has_posting_time
+  const sourceLabel = card.source === 'lever' ? 'Created' : 'Posted'
+  const recent = (d: Date) => Date.now() >= d.getTime() && Date.now() - d.getTime() < 3600000
+  return (
+    <span className="inline-flex flex-wrap items-baseline gap-x-3 gap-y-0.5 tabular-nums">
+      {posted ? (
+        <time dateTime={timed ? posted.toISOString() : posted.toISOString().slice(0, 10)}
+          title={timed ? posted.toLocaleString() : 'The employer supplied a date without a time'}
+          className={timed && recent(posted) ? 'font-semibold text-emerald-300' : !found ? 'text-slate-200' : ''}>
+          {sourceLabel} {timed ? localTime.format(posted) : sourceDate.format(posted)}
+          {timed && recent(posted) && ` (${card.age.replace(/^(Posted|Created) /, '')})`}
+        </time>
+      ) : <span>Posting date unknown</span>}
+      <time dateTime={discovered.toISOString()} title={discovered.toLocaleString()}
+        className={recent(discovered) ? 'font-medium text-sky-300' : found ? 'text-slate-200' : ''}>
+        Discovered {localTime.format(discovered)}
+      </time>
+    </span>
+  )
 }
 
 function Description({ card }: { card: CardT }) {
@@ -193,15 +216,10 @@ export function RadarRow({ card, found, onChanged, languages }: {
 }) {
   const [expanded, setExpanded] = useState(false)
   const handled = ['sent', 'applied', 'dismissed'].includes(card.status)
-  const matching = languages.filter((l) => card.tags.includes(l))
+  const matching = individualLanguages(languages).filter((l) => card.tags.includes(l))
+  const years = card.dimensions.find((d) => d.name === 'years')
   const target = card.apply_target || card.url
   const canApply = card.apply_kind === 'external' && /^https:\/\//i.test(target)
-  const timed = card.posted_at !== null && ['greenhouse', 'lever', 'ashby', 'linkedin_voyager'].includes(card.source)
-  const detected = new Date(card.detected_at * 1000)
-  const age = Date.now() / 1000 - card.detected_at
-  const elapsed = Date.now() / 1000 - (card.posted_at ?? 0)
-  const fresh = timed && elapsed >= 0 && elapsed < 3600
-  const timestamp = new Date((card.posted_at ?? card.detected_at) * 1000)
   return (
     <li className="rounded-xl border border-slate-800 bg-slate-900/50 p-3.5 transition-colors hover:border-slate-700 sm:px-5 sm:py-4">
       <div className="flex items-start justify-between gap-3">
@@ -225,27 +243,21 @@ export function RadarRow({ card, found, onChanged, languages }: {
         </div>
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-slate-300">
+        {card.sde2 && <span className="rounded bg-indigo-400/15 px-2 py-1 font-medium text-indigo-200">SDE-2</span>}
         {matching.map((l) => (
           <span key={l} className="rounded bg-sky-400/10 px-2 py-1 font-medium text-sky-200">{languageLabel(l)}</span>
         ))}
-        <span className="rounded bg-slate-800/80 px-2 py-1">{card.years ?? 'Years not stated'}</span>
+        <span title={years?.note} className={`rounded px-2 py-1 ${
+          years?.fit === 1 ? 'bg-emerald-400/10 text-emerald-200' : 'bg-slate-800/80'
+        }`}>
+          {card.years ?? 'Years not stated'}{years?.fit === 1 && ' · In range'}
+        </span>
         {card.role && <span className="capitalize">{card.role}</span>}
         {card.work_mode && <span className="capitalize">· {card.work_mode}</span>}
       </div>
       <div className="mt-2 flex flex-wrap items-center gap-x-1.5 text-xs leading-5 text-slate-400">
         {card.instant && <InstantDot what={stack(card, 2) ?? 'watched'} />}
-        {(found || card.posted_at === null) && (
-          <time dateTime={detected.toISOString()} title={detected.toLocaleString()}
-            className={age < 3600 ? 'font-medium text-sky-300' : ''}>
-            Found {foundAge(age)}
-          </time>
-        )}
-        {card.posted_at !== null ? (
-          <time dateTime={timestamp.toISOString()} title={timed ? timestamp.toLocaleString() : card.age}
-            className={fresh ? 'font-semibold text-emerald-300' : ''}>
-            {found && '· '}{card.age}
-          </time>
-        ) : <span>· Posting date unknown</span>}
+        <JobDates card={card} found={found} />
         <span>· <span className="capitalize">{card.source_label}</span></span>
         {ACTIONED.includes(card.status) && (
           <span className="font-medium capitalize text-slate-200">· {card.status === 'undeliverable' ? 'Alert failed' : card.status}</span>
@@ -356,8 +368,9 @@ export function Card({ card, onChanged, canSend }: { card: CardT; onChanged: () 
           </a>
           <Dotted
             className="mt-0.5 block"
-            parts={[card.company, card.location, facts(card), card.source_label, card.age]}
+            parts={[card.company, card.location, facts(card), card.source_label]}
           />
+          <div className="mt-1 text-xs text-slate-400"><JobDates card={card} /></div>
           {stack(card, 8) && (
             <p className="mt-1 truncate font-mono text-[11px] text-slate-400">{stack(card, 8)}</p>
           )}

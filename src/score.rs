@@ -64,10 +64,19 @@ impl Scorer for LexicalScorer {
             CONTENT
         };
 
+        let sde2 = crate::enrich::sde2_title(&title);
         // --- title: the strongest single signal ---
         if post.synthetic_title {
             // no title signal available
-        } else if p.titles.iter().any(|t| title.contains(&t.to_lowercase())) {
+        } else if p.titles.iter().any(|t| title.contains(&t.to_lowercase()))
+            || (sde2
+                && p.titles.iter().any(|t| {
+                    matches!(
+                        t.to_lowercase().as_str(),
+                        "sde" | "swe" | "software engineer" | "software development engineer"
+                    ) || crate::enrich::sde2_query(t)
+                }))
+        {
             s += TITLE_FULL;
         } else {
             let title_words: Vec<String> = p
@@ -124,7 +133,11 @@ impl Scorer for LexicalScorer {
         } else if p
             .seniority
             .iter()
-            .any(|w| level_hay.contains(&w.to_lowercase()))
+            .any(|w| crate::text::contains_word(level_hay, &w.to_lowercase()))
+            || (sde2
+                && p.seniority
+                    .iter()
+                    .any(|w| w.eq_ignore_ascii_case("mid") || crate::enrich::sde2_query(w)))
         {
             s += SENIORITY_HIT;
         }
@@ -409,6 +422,17 @@ mod tests {
         );
     }
 
+    #[test]
+    fn sde2_aliases_get_equivalent_title_and_level_credit() {
+        let mut p = profile();
+        p.seniority = vec!["mid".into(), "ii".into()];
+        let m = Matcher::default();
+        let score = |title| LexicalScorer.score(&post(title, "Golang", false), &p, &m).0;
+        assert_eq!(score("SDE2"), score("Software Engineer II"));
+        assert_eq!(score("SWE II"), score("Software Development Engineer 2"));
+        assert!(score("SDE-2") > score("Software Engineer III"));
+    }
+
     /// Redistributing the title budget must not make junk score well.
     #[test]
     fn titleless_irrelevant_post_still_loses() {
@@ -603,7 +627,7 @@ pub fn stack_verdict(post: &RawPost, p: &Settings) -> StackVerdict {
     let wanted: Vec<String> = p.stack.iter().map(|s| s.trim().to_lowercase()).collect();
     if found
         .iter()
-        .any(|f| wanted.iter().any(|w| w == &f.to_lowercase()))
+        .any(|f| wanted.iter().any(|w| crate::tags::language_matches(w, f)))
     {
         return StackVerdict::Match;
     }
