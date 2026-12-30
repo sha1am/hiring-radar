@@ -295,6 +295,35 @@ limits across restarts and both time filters using local fixtures.
 Run `python3 scripts/check-fresh-alerts.py` to test empty first scans, malformed
 listings, multi-office jobs and notification delivery to a local test receiver.
 
+### Independent India collector
+
+The optional [Cloudflare Worker](collector/worker.mjs) uses a SQLite Durable
+Object alarm to poll public employer feeds even when Render is asleep. It spreads
+requests over 15-second batches. Target intervals are three minutes for Greenhouse
+and Lever, four for Oracle, five for Ashby and SmartRecruiters, seven for Workday
+and ten for Amazon. Polling covers the first results page. Rate limits, outages
+and free-plan quotas can delay scans. Render continues deeper scans and LinkedIn.
+
+The collector queues recent engineering listings for India and retries delivery
+after a cold start. Queue entries expire after seven days. Render validates each
+listing against the configured boards, preserves the earliest discovery, and
+applies the normal search, résumé and alert rules. The first scan of each board
+is silent. The collector has no dashboard, résumé or backup access.
+
+To pair your own deployment, set the fixed HTTPS inbox in `collector/worker.mjs`
+to your Render service's `/internal/collector`. From `collector/`, deploy with
+`npx wrangler deploy` in your Cloudflare account. Open the Worker's `/healthz`
+to start the alarm and copy its public `fingerprint` to `server.collector_sha256`
+in the app configuration. Redeploy the app. Removing this setting disables
+ingestion. The private credential stays in the Durable Object. Deploy the Worker
+again after changing board files. Health reports the schedule, board coverage
+and queue totals. A delivery status of 204 confirms receipt of a batch before
+filtering. Acknowledged jobs use the app's regular snapshot schedule.
+
+Run `node --test collector/engine.test.mjs` with a Node version supporting
+`node:sqlite`. After `cargo build --locked`, run `python3 scripts/check-collector.py`
+to test the receiving endpoint using fixtures for all seven sources.
+
 ## The one interesting problem
 
 You want alerts **the moment** a post is detected — but you also don't want 40

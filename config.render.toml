@@ -57,6 +57,7 @@ from = "Hiring Radar <owner@example.invalid>"
 
 [server]
 external_monitor = true
+collector_sha256 = "d78617e7be61161afce3a6d4888e8fba6ec4c8d320f3893600183a589b1de0bf"
 prune_after_days = 7
 bind     = "0.0.0.0:8080"
 base_url = "https://example.invalid"

@@ -15,8 +15,8 @@
 //!    reports it as the whole company. The crawl pages until a page comes back
 //!    short instead. See [`service`].
 
-mod client;
-mod parse;
+pub(super) mod client;
+pub(super) mod parse;
 mod scope;
 mod service;
 pub mod target;

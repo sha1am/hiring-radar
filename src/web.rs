@@ -48,6 +48,14 @@ pub fn router(state: AppState, auth: crate::auth::Auth, backup: Option<Arc<Backu
         .saturating_mul(3))
     .min(i64::MAX as u64) as i64;
     let checkpoint = backup.clone();
+    // The collector is write-only and uses a separate machine credential.
+    // It never gets a browser session or an authenticated dashboard response.
+    let collector = Router::new()
+        .route(
+            "/internal/collector",
+            post(crate::sources::collector::receive),
+        )
+        .with_state(state.clone());
     let mut private = dashboard(state);
     if let Some(store) = backup {
         private = private.layer(axum::middleware::from_fn_with_state(
@@ -58,6 +66,7 @@ pub fn router(state: AppState, auth: crate::auth::Auth, backup: Option<Arc<Backu
     // Anonymous deployment probes return only a status code. Job titles,
     // counts, configuration and per-source errors stay behind sign-in.
     auth.protect(private)
+        .merge(collector)
         .route(
             "/readyz",
             get(move || async move {

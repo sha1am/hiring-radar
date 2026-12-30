@@ -1,7 +1,7 @@
 //! Amazon's public India software-development search. The results already
 //! include qualifications, so each page needs just one request.
 mod client;
-mod parse;
+pub(super) mod parse;
 
 use crate::model::now;
 use crate::settings::Settings;

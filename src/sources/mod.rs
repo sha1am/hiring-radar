@@ -25,6 +25,7 @@
 
 pub mod amazon;
 pub mod ashby;
+pub mod collector;
 pub mod common;
 pub mod greenhouse;
 pub mod lever;

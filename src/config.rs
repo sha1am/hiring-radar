@@ -135,6 +135,9 @@ pub struct ServerCfg {
     /// Enable only with a paired private backup Site that supports POST /probe.
     #[serde(default)]
     pub external_monitor: bool,
+    /// Public SHA-256 digest of the independent collector's random delivery credential.
+    #[serde(default)]
+    pub collector_sha256: Option<String>,
     pub bind: String,
     pub base_url: String,
     /// Default trailing window for the radar view, in hours. The dashboard can

@@ -1,5 +1,5 @@
 //! Oracle Careers, public India search and external requisitions only.
-mod parse;
+pub(super) mod parse;
 
 use crate::model::{now, RawPost};
 use crate::settings::Settings;

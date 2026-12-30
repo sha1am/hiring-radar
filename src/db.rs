@@ -542,6 +542,24 @@ pub async fn record_detail(pool: &SqlitePool, urn: &str, complete: bool) -> anyh
     Ok(())
 }
 
+pub async fn earliest_discovery(pool: &SqlitePool, urn: &str, at: i64) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("UPDATE seen SET first_seen=? WHERE urn=? AND first_seen>?")
+        .bind(at)
+        .bind(urn)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE candidates SET detected_at=? WHERE urn=? AND detected_at>?")
+        .bind(at)
+        .bind(urn)
+        .bind(at)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    Ok(())
+}
+
 /// Records the URN. Returns true if it was newly inserted (i.e. genuinely new to us).
 pub async fn record_seen(
     pool: &SqlitePool,

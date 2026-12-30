@@ -1,0 +1,12 @@
+{
+  "name": "hiring-radar-collector",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-04-01",
+  "workers_dev": true,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "COLLECTOR", "class_name": "Collector" }]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Collector"] }],
+  "rules": [{ "type": "Text", "globs": ["**/*.txt"], "fallthrough": true }]
+}

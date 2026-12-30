@@ -1,0 +1,90 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { targets, dueBoards, rows, complete, now, WEEK } from './boards.mjs'
+import { Engine } from './engine.mjs'
+
+function database() {
+  const db = new DatabaseSync(':memory:')
+  return { exec(sql,...params) {
+    const data = db.prepare(sql).all(...params)
+    return {toArray:()=>data,one:()=>data[0]}
+  } }
+}
+const board = {source:'greenhouse',board:'demo'}
+const at = now()
+const job = {id:42,title:'Software Engineer II',location:{name:'Pune, India'},first_published:new Date().toISOString()}
+
+test('rotation covers every configured board with headroom for detail and delivery',()=>{
+  const files = Object.fromEntries(['greenhouse','ashby','lever','smartrecruiters','workday'].map(name=>
+    [name,readFileSync(new URL('../companies/'+name+'.txt',import.meta.url),'utf8')]))
+  const boards=targets(files)
+  assert.ok(boards.length>100)
+  for (let i=0;i<420;i++) {
+    const expected = boards.filter(t=>i%t.every===t.offset)
+    const actual = [0,1,2,3].flatMap(n=>{
+      const group=dueBoards(boards,4*i+n)
+      assert.ok(group.length<=8)
+      return group
+    })
+    assert.deepEqual(new Set(actual), new Set(expected))
+  }
+  for (const t of boards) assert.ok(t.offset<t.every && t.every<=10)
+})
+
+test('rejects stale, non-India, unlisted, private and unsafe inputs',()=>{
+  const jobs=[job,null,{...job,id:22,location:{name:'London, UK'}},
+    {...job,id:33,first_published:new Date((at-WEEK-1)*1000).toISOString()}]
+  assert.equal(rows(board,{jobs},at,true).length,1)
+  assert.equal(rows({source:'ashby'},{jobs:[{...job,isListed:false}]},at,true).length,0)
+  assert.equal(rows({source:'workday'},{jobPostings:[{...job,externalPath:'https://example.org'}]},at,true).length,0)
+  assert.equal(complete({source:'smartrecruiters',id:'123'},{id:'123',active:true,visibility:'PRIVATE'}),false)
+  assert.equal(complete({source:'smartrecruiters',id:'123'},{id:'123',active:false,visibility:'PUBLIC'}),false)
+  const row={source:'oracle',id:'20'}
+  assert.ok(complete(row,{Id:'20',PrimaryLocationCountry:'IN',InternalQualificationsStr:'internal'}))
+  assert.ok(!('InternalQualificationsStr' in row.job))
+})
+
+test('preserves first sighting, retries cold receiver and never forwards its key to public sources',async t=>{
+  const db=database()
+  const e=new Engine(db)
+  e.accept(board,{jobs:[job,job]},at-200,null)
+  e.accept(board,{jobs:[job]},at,null)
+  const queue=e.pending('detail',5,at)
+  assert.equal(queue.length,1)
+  assert.equal(queue[0].seen,at-200)
+  const inbox='https://app.test/collect'
+  let attempts=0
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (url===inbox) {
+      assert.equal(init.redirect,'manual')
+      assert.equal(init.headers.Authorization,'Bearer example')
+      const payload=JSON.parse(init.body)
+      assert.equal(payload[0].seen,at-200)
+      assert.equal(payload[0].baseline,true)
+      assert.equal(payload[0].job.content,'C++')
+      return new Response(null,{status:++attempts===1?503:204})
+    }
+    assert.ok(url.endsWith('/demo/jobs/42'))
+    assert.equal(init.headers.Authorization,undefined)
+    return Response.json({...job,content:'C++'})
+  })
+  await e.enrich(queue[0])
+  assert.equal((await e.deliver('example',inbox)).sent,0)
+  const restarted=new Engine(db)
+  assert.equal((await restarted.deliver('example',inbox)).sent,1)
+  restarted.accept(board,{jobs:[job]},at,null)
+  assert.equal((await restarted.deliver('example',inbox)).sent,0)
+  assert.equal(attempts,2)
+})
+
+test('server-directed pauses survive restarts and other employers keep running', async t=>{
+  const db=database()
+  const e=new Engine(db)
+  t.mock.method(globalThis,'fetch',async url=>url.includes('demo') ? new Response(null,{status:429,headers:{'Retry-After':'7200'}}) : Response.json({jobs:[]}))
+  assert.equal(await e.scan(board),'error')
+  assert.ok(e.board('greenhouse:demo').retry>=at+7200)
+  assert.equal(await new Engine(db).scan(board),'paused')
+  assert.equal(await e.scan({...board,board:'other'}),'ok')
+})

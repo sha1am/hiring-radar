@@ -1,7 +1,7 @@
 //! Public employer listings in India. Only the detail response includes
 //! qualifications, so a generic "Software Engineer" title needs a second read.
 mod client;
-mod parse;
+pub(super) mod parse;
 
 use crate::model::{now, RawPost};
 use crate::settings::Settings;

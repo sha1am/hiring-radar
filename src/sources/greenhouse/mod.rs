@@ -10,8 +10,8 @@
 //! - `service` is the crawl strategy: which boards, in what order, what to say
 //!   when one of them fails
 
-mod client;
-mod parse;
+pub(super) mod client;
+pub(super) mod parse;
 mod service;
 
 pub use service::Greenhouse;

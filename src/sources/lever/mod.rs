@@ -4,8 +4,8 @@
 //! large share of Indian startups actually use, which Greenhouse alone misses
 //! entirely.
 
-mod client;
-mod parse;
+pub(super) mod client;
+pub(super) mod parse;
 mod service;
 
 pub use service::Lever;
