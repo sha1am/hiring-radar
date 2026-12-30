@@ -88,3 +88,26 @@ test('server-directed pauses survive restarts and other employers keep running',
   assert.equal(await new Engine(db).scan(board),'paused')
   assert.equal(await e.scan({...board,board:'other'}),'ok')
 })
+
+test('Workday learns per-site India filters, then falls back if rejected', async t=>{
+  const db=database()
+  const target={source:'workday', board:'demo:wd1:Jobs'}
+  const requests=[]
+  const data={jobPostings:[],facets:[{facetParameter:'locationMainGroup',values:[
+    {facetParameter:'jobFamily',values:[{descriptor:'India',id:'wrong'}]},
+    {facetParameter:'locationHierarchy1',values:[
+      {descriptor:'Singapore',id:'other'},{descriptor:'India',id:'india-key'}]}
+  ]}]}
+  t.mock.method(globalThis,'fetch',async (_,init)=>{
+    requests.push(JSON.parse(init.body).appliedFacets)
+    return requests.length===3 ? new Response(null,{status:422}) : Response.json(data)
+  })
+  assert.equal(await new Engine(db).scan(target),'ok')
+  const e = new Engine(db)
+  assert.equal(await e.scan({...target,board:'other:wd1:Jobs'}),'ok')
+  assert.equal(await e.scan(target),'error')
+  db.exec('UPDATE boards SET retry=0')
+  assert.equal(await e.scan(target),'ok')
+  assert.equal(await e.scan(target),'ok')
+  assert.deepEqual(requests,[{},{},{locationHierarchy1:['india-key']},{},{}])
+})

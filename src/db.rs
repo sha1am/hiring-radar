@@ -529,6 +529,31 @@ pub async fn workday_history(
     Ok(history)
 }
 
+/// Another crawler may have saved just the title while a description was in flight.
+/// A description already in hand costs no further requests, even after three failures.
+pub async fn pending_workday_detail(
+    pool: &SqlitePool,
+    urn: &str,
+    cutoff: i64,
+) -> anyhow::Result<Option<DetailHistory>> {
+    let history: Option<(i64, bool, i64)> = sqlx::query_as(
+        "SELECT s.first_seen, c.id IS NOT NULL, s.detail_failures
+         FROM seen s LEFT JOIN candidates c ON c.urn=s.urn
+         WHERE s.urn=? AND s.source='workday' AND s.first_seen>=? AND s.detail_read=0
+           AND (c.id IS NULL OR (trim(c.body)='' AND c.status NOT IN ('sent','applied','dismissed')))",
+    )
+    .bind(urn)
+    .bind(cutoff)
+    .fetch_optional(pool)
+    .await?;
+    Ok(history.map(|(first_seen, stored, failures)| DetailHistory {
+        first_seen,
+        stored,
+        complete: false,
+        failures,
+    }))
+}
+
 pub async fn record_detail(pool: &SqlitePool, urn: &str, complete: bool) -> anyhow::Result<()> {
     sqlx::query(
         "UPDATE seen SET detail_read=?, detail_failures=detail_failures+?

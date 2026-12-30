@@ -95,6 +95,17 @@ def exercise(folder):
                 assert status == "backfilled" and seen == (SEEN-30 if source == "greenhouse" else SEEN)
                 if source not in ("amazon","workday"):
                     assert posted == NOW-1800
+            # Render saw only a title and already exhausted its detail budget.
+            db.execute("UPDATE seen SET detail_read=0,detail_failures=3 WHERE source='workday'")
+            db.execute("UPDATE candidates SET body='' WHERE source='workday'")
+            db.commit()
+            send([dict(rows[-1], seen=SEEN+120, baseline=False)])
+            assert db.execute("SELECT body,detected_at FROM candidates WHERE source='workday'").fetchall() == [(body, SEEN)]
+            db.execute("UPDATE candidates SET status='applied',body='' WHERE source='workday'")
+            db.execute("UPDATE seen SET detail_read=0 WHERE source='workday'")
+            db.commit()
+            send([rows[-1]])
+            assert db.execute("SELECT body,status FROM candidates WHERE source='workday'").fetchall() == [("", "applied")]
             assert not db.execute("SELECT COUNT(*) FROM notifications").fetchone()[0]
     finally:
         proc.terminate()

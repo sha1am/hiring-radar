@@ -52,7 +52,6 @@ export class Collector extends DurableObject {
         stats[result === 'ok' ? 'checked' : result === 'error' ? 'failed' : 'paused']++
       })
       stats.problem = this.engine.failure
-      stats.issues = db.sql.exec('SELECT issue, count(*) AS n FROM boards WHERE issue!=0 GROUP BY issue LIMIT 8').toArray()
       const pending = this.engine.pending('detail',12,now())
       // Avoid concurrent requests to the same employer.
       const active = new Set()
@@ -73,8 +72,15 @@ export class Collector extends DurableObject {
           stats.delivered += sent
         }
       }
-      stats.boards = db.sql.exec("SELECT count(*) AS total,sum(ok) AS reached,sum(issue!=0) AS errors FROM boards").one()
-      stats.coverage = db.sql.exec("SELECT substr(name,1,instr(name,':')-1) AS source,sum(ok) AS reached,sum(issue!=0) AS errors FROM boards GROUP BY source").toArray()
+      // Compute the board summary from one scan so diagnostic reads stay cheap.
+      stats.coverage = db.sql.exec("SELECT substr(name,1,instr(name,':')-1) AS source,count(*) AS total,sum(ok) AS reached,sum(issue!=0) AS errors FROM boards GROUP BY source").toArray()
+      stats.boards = {total:0,reached:0,errors:0}
+      for (const group of stats.coverage) {
+        for (const key of Object.keys(stats.boards)) stats.boards[key] += group[key]
+      }
+      stats.issues = stats.boards.errors ?
+        db.sql.exec('SELECT issue, count(*) AS n FROM boards WHERE issue!=0 GROUP BY issue LIMIT 8').toArray() : []
+      stats.indiaFilters = db.sql.exec('SELECT count(*) AS n FROM scopes WHERE facets IS NOT NULL AND expires>?',now()).one().n
       stats.waiting = db.sql.exec("SELECT count(*) AS n FROM jobs WHERE phase IN ('detail','ready')").one().n
       stats.completed = now()
       await db.put('stats',stats)

@@ -37,7 +37,22 @@ export function dueBoards(boards,tick) {
   return boards.filter(t=>minute % t.every === t.offset).filter((_,i)=>i%4===tick%4)
 }
 
-export function listing({source, board}) {
+// Workday's country filter IDs are employer-specific. A global page of 20
+// frequently fills up with US jobs before a new India opening can be seen.
+export function indiaFacet(facets) {
+  if (!Array.isArray(facets)) return
+  const groups = facets.flatMap(g => g?.facetParameter === 'locationMainGroup' && Array.isArray(g.values)
+    ? g.values : [g])
+  for (const group of groups) {
+    const key = group?.facetParameter
+    if (!/^(?:[a-z]*country[a-z]*|locationHierarchy\d*)$/i.test(key) || !Array.isArray(group.values)) continue
+    const ids = group.values.filter(v=>/^india$/i.test(v?.descriptor?.trim?.()) && v.count !== 0)
+      .map(v=>v.id).filter(id=>typeof id==='string' && id.length>0 && id.length<=150)
+    if (ids.length && ids.length<=100) return {[key]:[...new Set(ids)]}
+  }
+}
+
+export function listing({source, board}, appliedFacets={}) {
   switch (source) {
     case 'greenhouse': return [greenhouse(board)+'?content=false']
     case 'ashby': return ['https://api.ashbyhq.com/posting-api/job-board/'+board]
@@ -45,7 +60,7 @@ export function listing({source, board}) {
     case 'smartrecruiters': return [smart(board)+'?country=in&limit=100&offset=0']
     case 'oracle': return [oracle+'/recruitingCEJobRequisitions?onlyData=true&expand=requisitionList.otherWorkLocations&finder=findReqs;siteNumber=CX_45001,locationId=300000000106947,limit=100,offset=0,sortBy=POSTING_DATES_DESC']
     case 'amazon': return ['https://www.amazon.jobs/en/search.json?normalized_country_code%5B%5D=IND&category%5B%5D=software-development&sort=recent&result_limit=50&offset=0']
-    case 'workday': return [workday(board)+'/jobs', { appliedFacets:{}, limit:20, offset:0, searchText:'' }]
+    case 'workday': return [workday(board)+'/jobs', { appliedFacets, limit:20, offset:0, searchText:'' }]
   }
 }
 

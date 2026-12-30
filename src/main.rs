@@ -520,10 +520,10 @@ impl CrawlProgress {
         let discovered = batch.discovered_at.unwrap_or_else(model::now);
         let mut posts = batch.posts;
         posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
-        for post in posts {
+        for mut post in posts {
             let urn = post.urn();
             let discovered = batch.listed_at.get(&urn).copied().unwrap_or(discovered);
-            let repair = batch.repairs.get(&urn).copied();
+            let mut repair = batch.repairs.get(&urn).copied();
             if post
                 .posted_at
                 .or_else(|| repair.map(|h| h.first_seen))
@@ -531,9 +531,26 @@ impl CrawlProgress {
             {
                 continue;
             }
+            let read_detail = name == "workday" && !post.body.trim().is_empty();
             if repair.is_none() {
                 match db::record_seen(&state.pool, &urn, name, backfill, discovered).await {
                     Ok(true) => {}
+                    Ok(false) if read_detail => {
+                        // Either crawler can win the initial insert with an incomplete card.
+                        match db::pending_workday_detail(&state.pool, &urn, cutoff).await {
+                            Ok(Some(mut history)) => {
+                                history.first_seen = history.first_seen.min(discovered);
+                                post.posted_at = post.posted_at.map(|t| t.min(history.first_seen));
+                                repair = Some(history);
+                            }
+                            Ok(None) => continue,
+                            Err(e) => {
+                                self.failed = true;
+                                tracing::warn!(%e, "could not check pending Workday description");
+                                continue;
+                            }
+                        }
+                    }
                     Ok(false) => continue,
                     Err(e) => {
                         self.failed = true;
@@ -542,7 +559,6 @@ impl CrawlProgress {
                     }
                 }
             }
-            let read_detail = name == "workday" && !post.body.trim().is_empty();
             match pipeline::ingest(state, post, backfill, repair, discovered).await {
                 Err(e) => {
                     self.failed = true;

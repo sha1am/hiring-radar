@@ -1,4 +1,4 @@
-import { now, rows, listing, detail, complete } from './boards.mjs'
+import { now, rows, listing, detail, complete, indiaFacet } from './boards.mjs'
 const encoder = new TextEncoder()
 const size = s => encoder.encode(s).length
 const MAX_ROW = 120_000
@@ -8,6 +8,7 @@ export class Engine {
   constructor(sql) {
     this.sql = sql
     sql.exec('CREATE TABLE IF NOT EXISTS boards (name TEXT PRIMARY KEY, ok INTEGER DEFAULT 0, retry INTEGER DEFAULT 0, etag TEXT, issue INTEGER DEFAULT 0)')
+    sql.exec('CREATE TABLE IF NOT EXISTS scopes (name TEXT PRIMARY KEY, facets TEXT, expires INTEGER)')
     sql.exec('CREATE TABLE IF NOT EXISTS jobs (key TEXT PRIMARY KEY, seen INTEGER, phase TEXT, retry INTEGER, attempts INTEGER, priority INTEGER, payload TEXT)')
     sql.exec('CREATE INDEX IF NOT EXISTS pending ON jobs(phase,retry)')
     sql.exec('CREATE INDEX IF NOT EXISTS expiry ON jobs(seen)')
@@ -49,14 +50,27 @@ export class Engine {
     const name = target.source+':'+target.board
     const old = this.board(name)
     if (old?.retry > now()) return 'paused'
+    const workday = target.source === 'workday'
+    const scope = workday && this.sql.exec('SELECT * FROM scopes WHERE name=? AND expires>?',name,now()).toArray()[0]
+    const focused = !!scope?.facets
     try {
-      const [url, body] = listing(target)
-      const {data, etag} = await retrieve(url,body,old?.etag)
+      const [url, body] = listing(target,focused ? JSON.parse(scope.facets) : undefined)
+      const {data, etag} = await retrieve(url,body,body ? null : old?.etag)
       if (data === undefined) {
         if (old?.issue) this.sql.exec('UPDATE boards SET retry=0,issue=0 WHERE name=?',name)
-      } else this.accept(target,data,now(),etag)
+      } else {
+        this.accept(target,data,now(),body ? null : etag)
+        if (workday && !scope) {
+          const facets = indiaFacet(data.facets)
+          if (facets) this.sql.exec('INSERT OR REPLACE INTO scopes VALUES(?,?,?)',name,JSON.stringify(facets),now()+86400)
+        }
+      }
       return 'ok'
     } catch (error) {
+      // Don't keep retrying a rejected filter. Continue with global results.
+      if (focused && [400,404,422].includes(error.status)) {
+        this.sql.exec('INSERT OR REPLACE INTO scopes VALUES(?,NULL,?)',name,now()+86400)
+      }
       this.pause(name,error,now())
       if (!this.failure) this.failure = error.status ? 'HTTP '+error.status :
         error.message.includes('subrequests') ? 'request budget' : 'network or data error'

@@ -301,8 +301,10 @@ The optional [Cloudflare Worker](collector/worker.mjs) uses a SQLite Durable
 Object alarm to poll public employer feeds even when Render is asleep. It spreads
 requests over 15-second batches. Target intervals are three minutes for Greenhouse
 and Lever, four for Oracle, five for Ashby and SmartRecruiters, seven for Workday
-and ten for Amazon. Polling covers the first results page. Rate limits, outages
-and free-plan quotas can delay scans. Render continues deeper scans and LinkedIn.
+and ten for Amazon. Polling covers the first results page. Workday uses the
+employer's India filter when available and falls back to global listings if
+rejected. Rate limits, outages and free-plan quotas can delay scans. Render
+continues deeper scans and LinkedIn.
 
 The collector queues recent engineering listings for India and retries delivery
 after a cold start. Queue entries expire after seven days. Render validates each
