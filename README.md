@@ -306,6 +306,10 @@ employer's India filter when available and falls back to global listings if
 rejected. Rate limits, outages and free-plan quotas can delay scans. Render
 continues deeper scans and LinkedIn.
 
+A separate Cloudflare schedule checks every five minutes for a missing alarm
+and restarts it if needed. Only the alarm runs the board scans. The collector
+can start and recover with no dashboard visitors and no running laptop.
+
 The collector queues recent engineering listings for India and retries delivery
 after a cold start. Queue entries expire after seven days. Render validates each
 listing against the configured boards, preserves the earliest discovery, and

@@ -22,10 +22,16 @@ export class Collector extends DurableObject {
     return token
   }
 
-  // The first health check arms the alarm. Later reads cannot move it forward.
-  async fetch() {
+  // A daily quota reset or an exhausted alarm retry must not require a visit
+  // to /healthz. Never postpone an existing alarm or start a second scan.
+  async ensureAlarm() {
     const db = this.ctx.storage
     if (await db.getAlarm() === null && !this.running) await db.setAlarm(Date.now()+2000)
+  }
+
+  async fetch() {
+    const db = this.ctx.storage
+    await this.ensureAlarm()
     const sha = await crypto.subtle.digest('SHA-256',new TextEncoder().encode(await this.token()))
     const fingerprint = Array.from(new Uint8Array(sha),x=>x.toString(16).padStart(2,'0')).join('')
     return Response.json({fingerprint, next:await db.getAlarm(), ...(await db.get('stats'))},
@@ -91,6 +97,9 @@ export class Collector extends DurableObject {
 }
 
 export default {
+  async scheduled(_event, env) {
+    await env.COLLECTOR.getByName('india').ensureAlarm()
+  },
   async fetch(request, env) {
     if (request.method !== 'GET' || new URL(request.url).pathname !== '/healthz') return new Response(null,{status:404})
     return env.COLLECTOR.getByName('india').fetch(request)

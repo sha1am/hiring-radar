@@ -11,3 +11,4 @@ once the fix is committed, so this folder doubles as the project's punch list.
 | File | Date | Scope |
 |------|------|-------|
 | `2026-09-13-initial-review.md` | 2026-09-13 | First full read of the generated codebase |
+| [Fresh jobs and coverage](2027-01-01-fresh-jobs.md) | 2027-01-01 | Priorities, measurements and acceptance tests for the independent collector and Radar |

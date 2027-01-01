@@ -4,6 +4,7 @@
   "compatibility_date": "2026-04-01",
   "workers_dev": true,
   "preview_urls": false,
+  "triggers": { "crons": ["*/5 * * * *"] },
   "durable_objects": {
     "bindings": [{ "name": "COLLECTOR", "class_name": "Collector" }]
   },
