@@ -9,8 +9,8 @@ pub const SOURCE: &str = "ashby";
 pub struct Posting {
     #[serde(default)]
     pub is_listed: bool,
-    title: String,
-    job_url: String,
+    pub(super) title: String,
+    pub(super) job_url: String,
     apply_url: Option<String>,
     published_at: String,
     location: Option<String>,

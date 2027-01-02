@@ -347,3 +347,59 @@ export const emptyFilters = (hours: number): Filters => ({
   // A feed by default: "what just landed" is the question you open this with.
   sort: 'newest',
 })
+
+export interface BoardCheck {
+  source: string
+  board: string
+  attempts: number
+  every: number
+  success: number | null
+  failed: number | null
+  issue: number
+  retry: number
+  pending: number
+}
+export interface CoverageHealth {
+  at: number
+  waiting: number
+  last_delivery: number | null
+  delivery_status: number
+  oldest: number | null
+  samples: number
+  boards: BoardCheck[]
+}
+export interface CoverageItem {
+  source: string
+  company: string
+  title: string
+  url: string
+  external: string
+  reason: string
+  score: number | null
+  floor: number | null
+  years_min: number | null
+  years_max: number | null
+  tags: string | null
+  first_at: number
+  posted: number | null
+  received: number | null
+  cloud_at: number | null
+  render_at: number | null
+  sample_at: number | null
+  duplicate: boolean
+  alerted: boolean
+  location: string | null
+  phase: string | null
+}
+export interface Coverage {
+  health: CoverageHealth | null
+  counts: Record<'listed'|'received'|'duplicates'|'stored'|'eligible'|'matched'|'shown'|'alerted'|'sampled'|'sample_only',number>
+  reasons: Record<string,number>
+  origins: Record<string,number>
+  companies: Record<string,number>
+  examples: CoverageItem[]
+  total: number
+  at: number
+  window: number
+  found: boolean
+}

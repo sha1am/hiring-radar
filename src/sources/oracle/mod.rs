@@ -91,6 +91,18 @@ impl JobSource for Oracle {
                     continue;
                 }
                 let urn = RawPost::key(SOURCE, &job.id);
+                out.traces.push(crate::coverage::Trace::listed(
+                    SOURCE,
+                    &job.id,
+                    "Oracle",
+                    &job.title,
+                    &format!(
+                        "https://careers.oracle.com/en/sites/jobsearch/job/{}",
+                        job.id
+                    ),
+                    at,
+                    Some(day),
+                ));
                 if day > at + 86400 || !known.insert(urn.clone()) {
                     continue;
                 }

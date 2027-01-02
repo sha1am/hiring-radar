@@ -71,7 +71,7 @@ impl SourceStatus {
             }
             Outcome::WrongStack => self.wrong_stack += 1,
             Outcome::OffDiscipline => self.off_discipline += 1,
-            Outcome::BelowFloor { score } => {
+            Outcome::BelowFloor { score, .. } => {
                 self.below_floor += 1;
                 self.total_below_floor += 1;
                 self.best_score = self.best_score.max(*score);
@@ -115,6 +115,10 @@ pub enum Outcome {
     NotHiring,
     BelowFloor {
         score: f64,
+        floor: f64,
+        tags: Option<String>,
+        years_min: Option<i64>,
+        years_max: Option<i64>,
     },
     /// Discarded by the location filter rather than by score. Counted
     /// separately because otherwise turning on "only India" looks identical to

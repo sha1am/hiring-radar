@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
-import type { Level, LogEntry, Source, Status } from '../types'
+import type { Filters, Level, LogEntry, Source, Status } from '../types'
+import { CoveragePanel } from './CoveragePanel'
 import { clearLogs, getLogs } from '../api'
 import { Button } from '../ui'
 import { Heading } from '../ui'
@@ -230,12 +231,13 @@ function LlmCard({ llm }: { llm: NonNullable<Status['llm']> }) {
   )
 }
 
-export function StatusPanel({ status }: { status: Status }) {
+export function StatusPanel({ status, filters, owner }: { status: Status; filters: Filters; owner: boolean }) {
   return (
     <section className="space-y-4">
       <div className={`rounded-lg px-3 py-2.5 text-xs leading-relaxed ring-1 ${BANNER[status.level]}`}>
         {status.message}
       </div>
+      <CoveragePanel filters={filters} owner={owner}/>
 
       <div className="space-y-3">
         <Heading

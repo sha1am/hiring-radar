@@ -1,4 +1,4 @@
-import { now, rows, listing, detail, complete, indiaFacet } from './boards.mjs'
+import { now, rows, listing, detail, complete, indiaFacet, evidence, WEEK } from './boards.mjs'
 const encoder = new TextEncoder()
 const size = s => encoder.encode(s).length
 const MAX_ROW = 120_000
@@ -12,22 +12,57 @@ export class Engine {
     sql.exec('CREATE TABLE IF NOT EXISTS jobs (key TEXT PRIMARY KEY, seen INTEGER, phase TEXT, retry INTEGER, attempts INTEGER, priority INTEGER, payload TEXT)')
     sql.exec('CREATE INDEX IF NOT EXISTS pending ON jobs(phase,retry)')
     sql.exec('CREATE INDEX IF NOT EXISTS expiry ON jobs(seen)')
+    sql.exec('CREATE TABLE IF NOT EXISTS observations (key TEXT PRIMARY KEY, name TEXT, data TEXT, seen INTEGER, front INTEGER, sample INTEGER, fallback TEXT, changed INTEGER, expires INTEGER)')
+    sql.exec('CREATE INDEX IF NOT EXISTS observed ON observations(expires)')
+    sql.exec('CREATE INDEX IF NOT EXISTS changes ON observations(changed)')
   }
 
-  accept(target, json, seen, etag) {
+  accept(target, json, seen, etag, sample=false) {
     const name = target.source+':'+target.board
     const old = this.board(name)
-    const batch = rows(target,json,seen,!old?.ok)
+    const batch = rows(target,json,seen,!old?.ok,item=>{
+      const key=name+':'+item.id
+      const data=JSON.stringify(evidence(item))
+      this.sql.exec(`INSERT INTO observations VALUES(?,?,?,?,?,?,?,?,?)
+        ON CONFLICT(key) DO UPDATE SET front=coalesce(front,excluded.front),
+        sample=coalesce(sample,excluded.sample),changed=excluded.changed
+        WHERE (front IS NULL AND excluded.front IS NOT NULL) OR (sample IS NULL AND excluded.sample IS NOT NULL)`,
+        key,name,data,seen,sample ? null : seen,sample ? seen : null,item.keep?'skipped':'title',seen,
+        Math.min(seen,item.posted ?? seen)+WEEK)
+    })
     for (const row of batch) {
+      if (sample) row.sample=true
       const payload = JSON.stringify(row)
       if (size(payload) > MAX_ROW) continue
       this.sql.exec("INSERT OR IGNORE INTO jobs VALUES(?,?,?,?,?,?,?)",
         name+':'+row.id, seen, detail(row) ? 'detail' : 'ready', 0, 0, row.rank, payload)
     }
-    if (!old?.ok || old.issue || old.etag !== etag) {
+    if (!sample && (!old?.ok || old.issue || old.etag !== etag)) {
       this.sql.exec('INSERT OR REPLACE INTO boards VALUES(?,1,0,?,0)',name,etag)
     }
     return batch.length
+  }
+
+  // A rotating second page is an independent check of first-page coverage.
+  // Only sample healthy paginated boards and honor the normal cooldown.
+  async sample(target) {
+    const name=target.source+':'+target.board
+    const state=this.board(name)
+    if (!state?.ok || state.issue || state.retry>now()) return 'paused'
+    const scope=this.sql.exec('SELECT facets FROM scopes WHERE name=? AND expires>?',name,now()).toArray()[0]
+    let [url,body]=listing(target,scope?.facets ? JSON.parse(scope.facets) : undefined)
+    if (body) body.offset=20
+    else if (['smartrecruiters','oracle','amazon'].includes(target.source)) {
+      url=url.replace('offset=0','offset='+(target.source==='amazon'?50:100))
+    } else return 'paused'
+    try {
+      const {data}=await retrieve(url,body)
+      this.accept(target,data,now(),null,true)
+      return 'ok'
+    } catch (error) {
+      if (error.status===429 || error.status===403) this.pause(name,error,now())
+      return 'error'
+    }
   }
 
   board(name) {
@@ -92,6 +127,7 @@ export class Engine {
       const value = JSON.stringify(row)
       if (valid && size(value) <= MAX_ROW) {
         this.sql.exec("UPDATE jobs SET phase='ready',payload=?,retry=0 WHERE key=?",value,item.key)
+        this.sql.exec('UPDATE observations SET changed=? WHERE key=?',now(),item.key)
         return
       }
     } catch (error) {
@@ -108,7 +144,39 @@ export class Engine {
   finish(batch,phase) {
     for (const item of batch) {
       this.sql.exec("UPDATE jobs SET phase=?,payload='' WHERE key=?", phase,item.key)
+      this.sql.exec('UPDATE observations SET changed=? WHERE key=?',now(),item.key)
     }
+  }
+
+  async report(token,url,targets,checks,stats,from,cursor) {
+    const at=now()
+    this.sql.exec('DELETE FROM observations WHERE expires<=?',at)
+    const pending=this.sql.exec(`SELECT o.name, count(*) AS n FROM jobs j JOIN observations o ON o.key=j.key
+      WHERE j.phase IN ('ready','detail') GROUP BY o.name`).toArray()
+    const backlog=new Map(pending.map(p=>[p.name,p.n]))
+    const states=new Map(this.sql.exec('SELECT name,issue,retry FROM boards').toArray().map(b=>[b.name,b]))
+    const boards=targets.map(({board,source,every})=>{
+      const name=source+':'+board
+      const {issue=0,retry=0}=states.get(name) || {}
+      return {board,source,every,issue,retry,pending:backlog.get(name)||0,attempts:0,...checks[name]}
+    })
+    const oldest=this.sql.exec("SELECT min(seen) AS t FROM jobs WHERE phase='ready'").one().t
+    const health={at,boards,oldest,waiting:stats.waiting,last_delivery:stats.lastDelivery,
+      delivery_status:stats.deliveryStatus,samples:stats.samples||0}
+    // Send changes first. A bounded sweep also replays older observations
+    // after a Render snapshot restore, without sending any descriptions.
+    const select=`SELECT o.rowid AS seq,o.data,o.seen,o.front,o.sample,coalesce(j.phase,o.fallback) AS phase
+      FROM observations o LEFT JOIN jobs j ON o.key=j.key WHERE `
+    const updates=this.sql.exec(select+'o.changed>=? ORDER BY o.changed DESC LIMIT 200',from).toArray()
+    const sweep=this.sql.exec(select+'o.rowid>? ORDER BY o.rowid LIMIT 80',cursor).toArray()
+    const unique=new Map([...updates,...sweep].map(row=>[row.seq,row]))
+    const jobs=Array.from(unique.values(),({seq,data,...row})=>({...JSON.parse(data),...row}))
+    try {
+      const res=await fetch(url,{method:'POST',redirect:'manual',signal:AbortSignal.timeout(12000),
+        headers:{Authorization:'Bearer '+token,'Content-Type':'application/json'},body:JSON.stringify({health,jobs})})
+      await res.body?.cancel()
+      return {status:res.status,at,cursor:sweep.length===80?sweep.at(-1).seq:0}
+    } catch { return {status:-1} }
   }
 
   async deliver(token, url) {

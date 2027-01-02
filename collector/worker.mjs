@@ -4,7 +4,9 @@ import { Engine, runLimited } from './engine.mjs'
 import boards from './targets.mjs'
 
 const inbox = 'https://hiring-radar-19mh.onrender.com/internal/collector'
+const reportUrl = new URL('/internal/coverage',inbox).href
 const interval = 15_000
+const paginated=boards.filter(t=>['smartrecruiters','workday','amazon','oracle'].includes(t.source))
 
 export class Collector extends DurableObject {
   constructor(ctx,env) {
@@ -46,18 +48,30 @@ export class Collector extends DurableObject {
     try {
       await db.setAlarm(start+interval)
       const prior = await db.get('stats') || {}
+      const audit = await db.get('audit') || {checks:{},cursor:0,next:0,rotation:0}
       const tick = prior.tick || 0
       const due = dueBoards(boards,tick)
       const stats = {tick:tick+1, started:now(), targets:boards.length, checked:0, failed:0, paused:0,
-        delivered:prior.delivered || 0, lastDelivery:prior.lastDelivery || null,
+        delivered:prior.delivered || 0, lastDelivery:prior.lastDelivery || null,samples:prior.samples || 0,
+        reportStatus:prior.reportStatus || 0,lastReport:prior.lastReport || 0,
         deliveryStatus:prior.deliveryStatus || 0, nextDelivery:prior.nextDelivery || 0}
       db.sql.exec('DELETE FROM jobs WHERE seen<=?',now()-WEEK)
       this.engine.failure = null
       await runLimited(due,3,async t=>{
         const result = await this.engine.scan(t)
+        if (result!=='paused') {
+          const key=t.source+':'+t.board
+          const record=audit.checks[key] ??= {attempts:0}
+          record.attempts++
+          record[result==='ok'?'success':'failed']=now()
+        }
         stats[result === 'ok' ? 'checked' : result === 'error' ? 'failed' : 'paused']++
       })
       stats.problem = this.engine.failure
+      if (tick%40===13) {
+        const target=paginated[audit.rotation++%paginated.length]
+        if (!due.includes(target) && await this.engine.sample(target)==='ok') stats.samples++
+      }
       const pending = this.engine.pending('detail',12,now())
       // Avoid concurrent requests to the same employer.
       const active = new Set()
@@ -88,6 +102,17 @@ export class Collector extends DurableObject {
         db.sql.exec('SELECT issue, count(*) AS n FROM boards WHERE issue!=0 GROUP BY issue LIMIT 8').toArray() : []
       stats.indiaFilters = db.sql.exec('SELECT count(*) AS n FROM scopes WHERE facets IS NOT NULL AND expires>?',now()).one().n
       stats.waiting = db.sql.exec("SELECT count(*) AS n FROM jobs WHERE phase IN ('detail','ready')").one().n
+      if (now()>=audit.next) {
+        const report=await this.engine.report(await this.token(),reportUrl,boards,audit.checks,
+          stats,stats.lastReport,audit.cursor).catch(()=>({status:-1}))
+        stats.reportStatus=report.status
+        if (report.status===204) {
+          stats.lastReport=report.at
+          audit.cursor=report.cursor
+        }
+        audit.next=now()+(report.status===204?240:90)
+      }
+      await db.put('audit',audit)
       stats.completed = now()
       await db.put('stats',stats)
     } finally {

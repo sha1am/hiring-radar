@@ -58,10 +58,19 @@ fn collect(
             future = true;
             continue;
         }
-        if published < cutoff
-            || !ids.insert(id.clone())
-            || seen.contains(&RawPost::key(SOURCE, &id))
-        {
+        if published < cutoff || !ids.insert(id.clone()) {
+            continue;
+        }
+        if seen.contains(&RawPost::key(SOURCE, &id)) {
+            out.traces.push(crate::coverage::Trace::listed(
+                SOURCE,
+                &id,
+                &company,
+                &job.title,
+                &job.job_url,
+                at,
+                Some(published),
+            ));
             continue;
         }
         out.posts.push(job.into_post(&company, id, published));

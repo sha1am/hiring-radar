@@ -10,10 +10,12 @@ import sqlite3
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlencode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 TOKEN = secrets.token_hex(32)
+OWNER = secrets.token_hex(32)
 DIGEST = hashlib.sha256(TOKEN.encode()).hexdigest()
 NOW = int(time.time())
 SEEN = NOW - 600
@@ -27,7 +29,8 @@ def exercise(folder):
     origin = "http://" + addr
     config = (ROOT / "config.render.toml").read_text()
     (folder / "config.toml").write_text(re.sub(r'collector_sha256 = ".*?"', f'collector_sha256 = "{DIGEST}"', config))
-    env = dict(RADAR_BIND=addr, RADAR_BASE_URL=origin, RADAR_ACCESS_SHA256=secrets.token_hex(32),
+    env = dict(RADAR_BIND=addr, RADAR_BASE_URL=origin, RADAR_ACCESS_SHA256=hashlib.sha256(OWNER.encode()).hexdigest(),
+               RADAR_UI_DIR=str(ROOT / "frontend/dist"),
                RADAR_COMPANIES_DIR=str(folder))
     for source in ("greenhouse", "ashby", "workday", "lever", "smartrecruiters"):
         (folder / f"{source}.txt").write_text("demo:wd5:careers" if source == "workday" else "demo")
@@ -58,6 +61,10 @@ def exercise(folder):
                 time.sleep(.05)
         send([], 401, DIGEST)
         send(None, 401, path="/api/settings")
+        send(None, 401, path="/api/coverage")
+        send(None, 401, path="/api/coverage/lookup?lookup=42")
+        send({}, 401, key="", path="/internal/coverage")
+        send({}, 400, path="/internal/coverage")
         send({}, 400)
         title = "Software Engineer II"
         body = "Embedded C developer with 2-4 years of experience in Linux"
@@ -107,6 +114,82 @@ def exercise(folder):
             send([rows[-1]])
             assert db.execute("SELECT body,status FROM candidates WHERE source='workday'").fetchall() == [("", "applied")]
             assert not db.execute("SELECT COUNT(*) FROM notifications").fetchone()[0]
+
+        conn = http.client.HTTPConnection(addr, timeout=5)
+        conn.request("POST", "/login", "key="+OWNER, {"Origin":origin, "Content-Type":"application/x-www-form-urlencoded"})
+        res = conn.getresponse()
+        assert res.status == 303, res.status
+        cookie = res.getheader("Set-Cookie").split(";")[0]
+        conn.close()
+
+        def read(path="/api/coverage", **params):
+            if "lookup" in params:
+                path += "/lookup"
+            conn = http.client.HTTPConnection(addr, timeout=5)
+            try:
+                conn.request("GET", path+"?"+urlencode(dict({"hours":168,"time":"found"}, **params)), headers={"Cookie":cookie})
+                res = conn.getresponse()
+                assert res.status == 200, (path, res.status)
+                return json.loads(res.read())
+            finally:
+                conn.close()
+
+        initial = read()
+        assert initial["counts"]["listed"] == initial["counts"]["duplicates"] == 7, initial
+        assert initial["reasons"] == {"shown":7}, initial
+        assert read(lookup="42")["total"] == 7
+        assert read(lookup="2")["total"] == 0
+        assert read(lookup="https://example.org/apply/?utm_source=x")["total"] == 1
+        assert read(lookup="https://example.org/apply/?gh_jid=989")["total"] == 0
+        assert read(limit=2)["reasons"] == {"shown":2, "page":5}
+        assert read(time="posted",hours=1)["reasons"] == {"shown":5,"precision":2}
+        assert read(time="posted",hours=1,reason="precision",only=1)["total"] == 2
+        report = dict(health=dict(at=NOW,boards=[dict(source="greenhouse",board="demo",every=3,attempts=5,
+            success=SEEN,failed=NOW-20,issue=429,retry=NOW+1200,pending=1)],oldest=None,
+            last_delivery=NOW,waiting=1,delivery_status=204,samples=1), jobs=[
+            dict(source="greenhouse",external="demo:77",company="Demo",title="Embedded Engineer",url="https://example.org/77",
+                 seen=SEEN,phase="detail",front=SEEN,posted=SEEN,sample=SEEN+60)])
+        send(report, path="/internal/coverage")
+        send(report, path="/internal/coverage")
+        assert read()["health"]["boards"][0]["issue"]==429
+        assert read(lookup="77")["reasons"]=={"detail":1}
+        assert read()["counts"]["sampled"]==1
+        def extra(n, **fields):
+            return dict(base,id=str(n),job=dict(job,id=n,absolute_url="https://example.org/"+str(n),**fields))
+        # Keep varied metadata in the same seven-day cohort, with one primary outcome per ID.
+        send([extra(78,content="C++ developer with 8-12 years of experience"),
+              extra(79,content="Embedded C developer with 2-4 years of experience",
+                    first_published=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW-2*86400))),
+              extra(80,content="Linux"),extra(81,content="Linux"),extra(82,content="Linux")])
+        with sqlite3.connect(folder/"hiring.db") as db:
+            # Pin two independent, deliberate search mismatches, plus a real
+            # two-gate rejection to check the one-filter preview.
+            db.execute("UPDATE candidates SET countries=',US,',tags=',C,' WHERE url='https://example.org/80'")
+            db.execute("UPDATE candidates SET countries=',IN,',tags=',Java,' WHERE url='https://example.org/81'")
+            db.execute("UPDATE candidates SET countries=',US,',tags=',Java,' WHERE url='https://example.org/82'")
+        report_view=read(time="posted",hours=24)
+        assert report_view["reasons"] == dict(shown=7,detail=1,experience=1,window=1,country=2,language=1), report_view
+        assert sum(report_view["reasons"].values()) == report_view["counts"]["listed"] == 13
+        assert read(reason="country",only=1)["total"] == 1
+        assert read(reason="experience",only=1)["total"] == 1
+        assert read(reason="language",only=1)["total"] == 1
+        assert read(reason="window",time="posted",hours=24,only=1)["total"] == 1
+        assert read("/api/radar",time="posted",hours=24)["matching"] == report_view["counts"]["shown"]
+        assert read(min=100)["reasons"]["minimum"] > 0
+        assert read(lookup="missing")["total"] == 0
+        send([extra(77)])
+        assert read(lookup="77")["reasons"] == {"shown":1}
+        assert read()["counts"]["listed"] == 13
+        low=extra(83,title="Analyst",content="Spreadsheet reports")
+        send([low,low])
+        rejected=read(lookup="83")
+        assert rejected["reasons"] == {"score":1}, rejected
+        trace=rejected["examples"][0]
+        assert trace["score"] < trace["floor"] and trace["duplicate"]
+        assert "body" not in trace
+        with sqlite3.connect(folder/"hiring.db") as db:
+            db.execute("UPDATE job_trace SET posted=? WHERE external='demo:83'",(NOW-8*86400,))
+        assert read(lookup="83")["total"] == 0
     finally:
         proc.terminate()
         proc.wait(timeout=5)
@@ -115,4 +198,4 @@ def exercise(folder):
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         exercise(Path(temp))
-    print("PASS: separate credential, 7 employer feeds, scoped boards, quiet backfill, deduplication and earliest discovery")
+    print("PASS: 7 feeds, private coverage, deduplication, URL/ID lookup, scoring, isolated filters, time windows and recovery")

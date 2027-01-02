@@ -111,3 +111,58 @@ test('Workday learns per-site India filters, then falls back if rejected', async
   assert.equal(await e.scan(target),'ok')
   assert.deepEqual(requests,[{},{},{locationHierarchy1:['india-key']},{},{}])
 })
+
+test('private report merges first page and sample without job descriptions or duplicate rows',async t=>{
+  const db=database()
+  const e=new Engine(db)
+  const site={source:'workday',board:'demo:wd5:Jobs',every:7}
+  const posting={externalPath:'/job/Pune/Software-Engineer_R42',title:'Software Engineer II',postedOn:'Today',
+    locationsText:'Pune, India',bulletFields:['R42'],jobDescription:'private-marker'}
+  e.accept(site,{jobPostings:[posting]},at-30,null)
+  let report
+  const inbox='https://app.test/internal/coverage'
+  t.mock.method(globalThis,'fetch',async (url,init)=>{
+    if (url===inbox) {
+      assert.equal(init.redirect,'manual')
+      assert.equal(init.headers.Authorization,'Bearer test-secret')
+      assert.ok(!init.body.includes('private-marker'))
+      assert.ok(!init.body.includes('test-secret'))
+      report=JSON.parse(init.body)
+      return new Response(null,{status:204})
+    }
+    assert.equal(JSON.parse(init.body).offset,20)
+    assert.equal(init.headers.Authorization,undefined)
+    return Response.json({jobPostings:[posting,{...posting,externalPath:'/job/Delhi/R22',bulletFields:['R22']}]})
+  })
+  assert.equal(await e.sample(site),'ok')
+  const sent=await e.report('test-secret',inbox,[site],{'workday:demo:wd5:Jobs':{attempts:2,success:at}},
+    {waiting:2,lastDelivery:null,deliveryStatus:0,samples:1},0,0)
+  assert.equal(sent.status,204)
+  assert.equal(report.jobs.length,2)
+  assert.equal(report.health.boards[0].pending,2)
+  const old=report.jobs.find(row=>row.external==='demo:R42')
+  assert.equal(old.front,at-30)
+  assert.ok(old.sample>=at)
+  const extra=report.jobs.find(row=>row.external==='demo:R22')
+  assert.equal(extra.front,null)
+  assert.equal(extra.phase,'detail')
+  e.pause('workday:demo:wd5:Jobs',{status:429},at)
+  assert.equal(await e.sample(site),'paused')
+})
+
+test('title exclusions are traceable and expired observations fall out of reports',async t=>{
+  const e=new Engine(database())
+  e.accept(board,{jobs:[{...job,title:'Payroll specialist'},{...job,id:84}]},at,null)
+  e.accept(board,{jobs:[{...job,id:21,first_published:null}]},at-WEEK-5,null)
+  let report
+  t.mock.method(globalThis,'fetch',async (_,init)=>{
+    report=JSON.parse(init.body)
+    return new Response(null,{status:503})
+  })
+  const result=await e.report('secret','https://app.test/coverage',[board],{},
+    {waiting:1,lastDelivery:null,deliveryStatus:0},0,0)
+  assert.equal(result.status,503)
+  assert.equal(report.jobs.length,2)
+  assert.equal(report.jobs.find(j=>j.external==='demo:42').phase,'title')
+  assert.equal(report.jobs.find(j=>j.external==='demo:84').phase,'detail')
+})

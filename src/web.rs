@@ -51,6 +51,7 @@ pub fn router(state: AppState, auth: crate::auth::Auth, backup: Option<Arc<Backu
     // The collector is write-only and uses a separate machine credential.
     // It never gets a browser session or an authenticated dashboard response.
     let collector = Router::new()
+        .route("/internal/coverage", post(crate::coverage::receive))
         .route(
             "/internal/collector",
             post(crate::sources::collector::receive),

@@ -32,11 +32,13 @@ struct Listing {
     id: String,
     seen: i64,
     baseline: bool,
+    #[serde(default)]
+    sample: bool,
     job: Value,
     detail: Option<Value>,
 }
 
-fn authorized(expected: Option<&str>, value: Option<&str>) -> bool {
+pub(crate) fn authorized(expected: Option<&str>, value: Option<&str>) -> bool {
     let Some(key) = value
         .and_then(|v| v.strip_prefix("Bearer "))
         .filter(|v| (32..=128).contains(&v.len()))
@@ -185,6 +187,7 @@ async fn ingest(state: &AppState, listings: Vec<Listing>) -> anyhow::Result<()> 
         }
         let discovered = item.seen.min(at);
         let quiet = item.baseline;
+        let sample = item.sample;
         let Some(post) = item.parse(cutoff, at) else {
             continue;
         };
@@ -197,6 +200,8 @@ async fn ingest(state: &AppState, listings: Vec<Listing>) -> anyhow::Result<()> 
                 &source,
                 backfill,
                 Fetched {
+                    collector: true,
+                    sample,
                     discovered_at: Some(discovered),
                     posts: vec![post],
                     ..Default::default()

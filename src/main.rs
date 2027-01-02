@@ -3,6 +3,7 @@ mod ats;
 mod auth;
 mod classify;
 mod config;
+mod coverage;
 mod db;
 mod draft;
 mod enrich;
@@ -518,6 +519,7 @@ impl CrawlProgress {
         let mut new_match = false;
         let cutoff = model::now() - state.cfg.server.prune_after_days * 86_400;
         let discovered = batch.discovered_at.unwrap_or_else(model::now);
+        let mut traces = batch.traces;
         let mut posts = batch.posts;
         posts.sort_by_key(|p| std::cmp::Reverse(p.posted_at));
         for mut post in posts {
@@ -532,6 +534,8 @@ impl CrawlProgress {
                 continue;
             }
             let read_detail = name == "workday" && !post.body.trim().is_empty();
+            let mut trace =
+                coverage::Trace::from_post(&post, discovered, batch.collector, batch.sample);
             if repair.is_none() {
                 match db::record_seen(&state.pool, &urn, name, backfill, discovered).await {
                     Ok(true) => {}
@@ -543,7 +547,11 @@ impl CrawlProgress {
                                 post.posted_at = post.posted_at.map(|t| t.min(history.first_seen));
                                 repair = Some(history);
                             }
-                            Ok(None) => continue,
+                            Ok(None) => {
+                                trace.duplicate = true;
+                                traces.push(trace);
+                                continue;
+                            }
                             Err(e) => {
                                 self.failed = true;
                                 tracing::warn!(%e, "could not check pending Workday description");
@@ -551,7 +559,11 @@ impl CrawlProgress {
                             }
                         }
                     }
-                    Ok(false) => continue,
+                    Ok(false) => {
+                        trace.duplicate = true;
+                        traces.push(trace);
+                        continue;
+                    }
                     Err(e) => {
                         self.failed = true;
                         tracing::warn!(source = name, %e, "dedup failed, will retry next crawl");
@@ -561,6 +573,8 @@ impl CrawlProgress {
             }
             match pipeline::ingest(state, post, backfill, repair, discovered).await {
                 Err(e) => {
+                    trace.reason = Some("failed");
+                    traces.push(trace);
                     self.failed = true;
                     // Allow retry without dropping a candidate already inserted.
                     if repair.is_some() {
@@ -575,6 +589,8 @@ impl CrawlProgress {
                     tracing::warn!(source = name, %e, "ingest failed");
                 }
                 Ok(outcome) => {
+                    trace.decide(&outcome, name == "workday" && !read_detail);
+                    traces.push(trace);
                     if read_detail {
                         if let Err(e) = db::record_detail(&state.pool, &urn, true).await {
                             tracing::warn!(%e,"could not record description");
@@ -604,6 +620,10 @@ impl CrawlProgress {
                     }
                 }
             }
+        }
+        if let Err(e) = coverage::record(&state.pool, &traces).await {
+            // Diagnostics must never stop matching or suppress an alert.
+            tracing::warn!(%e, "could not save job coverage");
         }
         for urn in batch.detail_failures {
             if let Err(e) = db::record_detail(&state.pool, &urn, false).await {

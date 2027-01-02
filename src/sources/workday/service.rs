@@ -252,6 +252,15 @@ impl Workday {
                     continue;
                 };
                 let key = RawPost::key(parse::SOURCE, &id);
+                out.traces.push(crate::coverage::Trace::listed(
+                    parse::SOURCE,
+                    &id,
+                    &company,
+                    p.title.as_deref().unwrap_or_default(),
+                    &t.public_url(path),
+                    listed_at,
+                    when.map(|t| t.div_euclid(86400) * 86400),
+                ));
                 let history = seen.get(&key).copied();
                 if history.is_some_and(|h| h.complete) || seen.contains_key(&t.public_url(path)) {
                     continue;

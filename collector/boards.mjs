@@ -73,7 +73,7 @@ export function detail({source, board, id}) {
   }
 }
 
-export function rows(target, data, seen, baseline) {
+export function rows(target, data, seen, baseline, observe) {
   const {source, board} = target
   const list = source === 'lever' ? data : source === 'workday' ? data?.jobPostings
     : source === 'oracle' ? data?.items?.[0]?.requisitionList
@@ -120,12 +120,51 @@ export function rows(target, data, seen, baseline) {
     if (!id || String(id).length > 600 || !title.trim()) continue
     if (['greenhouse','smartrecruiters','oracle','amazon'].includes(source) && !/^\d+$/.test(String(id))) continue
     if (place && !india.test(place) && !/\bIN\b|remote|worldwide|APAC/i.test(place)) continue
-    if (!engineering.test(title) && !priority.test(title)) continue
     const t = typeof published === 'number' ? published / 1000 : Date.parse(published) / 1000
     if (Number.isFinite(t) && (t < seen - WEEK || t > seen + 86400)) continue
+    const keep = engineering.test(title) || priority.test(title)
+    if (observe && (keep || !place || india.test(place))) {
+      observe({source,board,id:String(id),job,title,posted:Number.isFinite(t)?Math.floor(t):null,keep})
+    }
+    if (!keep) continue
     out.push({source, board, id:String(id), seen, baseline, rank:priority.test(title) ? 1 : 0, job})
   }
   return out
+}
+
+// Match the source-specific identities used in Rust, including Workday's
+// fallback when a bullet is a generic label instead of a requisition ID.
+export function evidence({source,board,id,job,title,posted}) {
+  let external=id, company=board, url=''
+  if (source==='workday') {
+    const [tenant,dc,site]=board.split(':')
+    const req=String(job.bulletFields?.[0] ?? '').trim()
+    external=tenant+':'+(/\d/.test(req) && !/\s/.test(req) ? req : id)
+    company=tenant
+    url='https://'+tenant+'.'+dc+'.myworkdayjobs.com/'+site+id
+  } else if (source==='greenhouse') {
+    external=board+':'+id
+    company=job.company_name || board
+    url=job.absolute_url
+  } else if (source==='lever') {
+    external=board+':'+id
+    url=job.hostedUrl
+  } else if (source==='ashby') {
+    external=board.toLowerCase()+':'+id.split(/[?#]/)[0].split('/').filter(Boolean).pop()
+    url=id
+  } else if (source==='smartrecruiters') {
+    external=board.toLowerCase()+':'+id
+    company=job.company?.name || board
+    url=job.postingUrl
+  } else if (source==='amazon') {
+    company='Amazon'
+    url='https://www.amazon.jobs'+job.job_path
+  } else if (source==='oracle') {
+    company='Oracle'
+    url='https://careers.oracle.com/en/sites/jobsearch/job/'+id
+  }
+  return {source,external,company:String(company).slice(0,140),title:title.slice(0,220),
+    url:typeof url==='string' && url.length<=1000 && url.startsWith('https://') ? url : '',posted}
 }
 
 // Never relay unexpected fields such as internal HR notes to the scoring service.

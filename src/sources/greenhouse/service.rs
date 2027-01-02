@@ -76,16 +76,39 @@ impl Greenhouse {
                 return Ok(result);
             }
         }
+        let company = parse::company_for(board);
+        let at = result.discovered_at.unwrap_or_else(now);
+        for job in &listings.jobs {
+            let posted = crate::timeparse::parse_opt(job.first_published.as_deref());
+            if job.first_published.is_some() && !posted.is_some_and(|t| (cutoff..=at).contains(&t))
+            {
+                continue;
+            }
+            result.traces.push(crate::coverage::Trace::listed(
+                parse::SOURCE,
+                &format!("{board}:{}", job.id),
+                job.company_name.as_deref().unwrap_or(&company),
+                &job.title,
+                &job.absolute_url,
+                at,
+                posted,
+            ));
+        }
         let mut pending: HashMap<_, _> = listings
             .jobs
             .into_iter()
             .filter(|j| wanted(j, board, seen, cutoff))
             .map(|j| (j.id, j))
             .collect();
-        let company = parse::company_for(board);
         if pending.len() > 4 {
             // One bulk request instead of a burst of individual GETs.
-            let bulk = self.client.jobs(board, true).await?;
+            let bulk = match self.client.jobs(board, true).await {
+                Ok(bulk) => bulk,
+                Err(why) => {
+                    result.fail(format!("{board}: descriptions unavailable · {why}"));
+                    return Ok(result);
+                }
+            };
             for detail in bulk.jobs {
                 if let Some(listing) = pending.remove(&detail.id) {
                     result.posts.push(parse::to_post(

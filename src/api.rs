@@ -36,6 +36,11 @@ pub fn routes() -> Router<AppState> {
         .route("/api/queue", get(queue))
         .route("/api/outbox", get(outbox))
         .route("/api/status", get(status))
+        .route("/api/coverage", get(coverage))
+        .route(
+            "/api/coverage/lookup",
+            get(lookup).layer(axum::middleware::from_fn(crate::auth::require_owner)),
+        )
         .route("/api/search", get(get_search).put(put_search))
         .route("/api/settings", get(get_settings).put(put_settings))
         .route("/api/candidate/:id/description", get(description))
@@ -55,6 +60,40 @@ pub fn routes() -> Router<AppState> {
         )
         .route("/api/settings/resume/clear", post(resume_clear))
         .route("/api/logs", get(logs).delete(clear_logs))
+}
+
+async fn lookup(
+    State(st): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<crate::coverage::View>, StatusCode> {
+    let term = q
+        .get("lookup")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty() && s.len() <= 1500)
+        .ok_or(StatusCode::BAD_REQUEST)?;
+    coverage_response(&st, &q, Some(term)).await
+}
+
+async fn coverage(
+    State(st): State<AppState>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Result<Json<crate::coverage::View>, StatusCode> {
+    if q.contains_key("lookup") {
+        return Err(StatusCode::BAD_REQUEST);
+    }
+    coverage_response(&st, &q, None).await
+}
+
+async fn coverage_response(
+    st: &AppState,
+    q: &HashMap<String, String>,
+    lookup: Option<&str>,
+) -> Result<Json<crate::coverage::View>, StatusCode> {
+    let window = radar_window(q, st.settings().await.as_ref());
+    crate::coverage::view(&st.pool, window, &filter_from(q), radar_limit(q), q, lookup)
+        .await
+        .map(Json)
+        .map_err(radar_error)
 }
 
 /// Recent warnings and errors, and the same thing as plain text.

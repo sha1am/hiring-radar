@@ -195,6 +195,9 @@ function RadarView({
           {label(s.name)} rate limited · {s.next_run ? `Retry at ${clock(s.next_run)}` : 'Waiting to retry'}
         </button>
       ))}
+      <button className="block text-xs text-sky-300 hover:underline" onClick={openStatus}>
+        Missing a job? Check coverage and filters →
+      </button>
       <FilterBar
         filters={filters}
         updating={updating}
@@ -472,7 +475,7 @@ export default function App() {
     ) : view === 'settings' ? (
       <SettingsPanel />
     ) : view === 'status' ? (
-      <StatusPanel status={data.status} />
+      <StatusPanel status={data.status} filters={filters} owner={data.role === 'owner'}/>
     ) : view === 'outbox' ? (
       <OutboxView outbox={data.outbox} reload={reload} go={go} canSend={data.role === 'owner'} />
     ) : view === 'queue' ? (

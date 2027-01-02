@@ -101,6 +101,15 @@ impl JobSource for SmartRecruiters {
                     }
                     recent = true;
                     let urn = RawPost::key(SOURCE, &job.key());
+                    out.traces.push(crate::coverage::Trace::listed(
+                        SOURCE,
+                        &job.key(),
+                        &board,
+                        &job.name,
+                        "",
+                        at,
+                        Some(date),
+                    ));
                     if !known.insert(urn.clone()) {
                         continue;
                     }

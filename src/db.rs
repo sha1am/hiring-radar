@@ -7,7 +7,7 @@ use std::str::FromStr;
 // The saved search is shared by Radar, delivery and the count breakdown.
 // A positive gap is the distance to the nearest end of the advertised
 // range. NULL denotes an unstated requirement disallowed by the search.
-const SEARCH_INDEX: &str = "SELECT c.*,
+pub(crate) const SEARCH_INDEX: &str = "SELECT c.*,
           (NOT EXISTS (SELECT 1 FROM search_filters WHERE kind='country')
            OR EXISTS (SELECT 1 FROM search_filters WHERE kind='country'
                       AND instr(c.countries, ','||value||',') > 0)) AS in_country,
@@ -27,6 +27,8 @@ const SEARCH_INDEX: &str = "SELECT c.*,
                    FROM search_filters WHERE kind IN ('profile','stated') LIMIT 1) profile ON true";
 
 const SCHEMA: &[&str] = &[
+    crate::coverage::SCHEMA,
+    "CREATE TABLE IF NOT EXISTS collector_health (id INTEGER PRIMARY KEY CHECK(id=1), at INTEGER, summary TEXT)",
     "CREATE TABLE IF NOT EXISTS candidates (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
         urn TEXT NOT NULL UNIQUE,
@@ -1092,6 +1094,25 @@ pub async fn radar_matches(
     f: &RadarFilter,
     limit: usize,
 ) -> anyhow::Result<RadarMatches> {
+    let mut tx = pool.begin().await?;
+    let result = radar_snapshot(&mut tx, range, f, limit, None, "").await?;
+    tx.commit().await?;
+    Ok(result)
+}
+
+pub(crate) async fn radar_snapshot(
+    tx: &mut sqlx::SqliteConnection,
+    range: RadarWindow,
+    f: &RadarFilter,
+    limit: usize,
+    mut explain: Option<&mut HashMap<i64, &'static str>>,
+    review: &str,
+) -> anyhow::Result<RadarMatches> {
+    let search_gate = match review {
+        "country" => "in_language",
+        "language" => "in_country",
+        _ => "in_country AND in_language",
+    };
     let cutoff = range.cutoff;
     let posted = RadarWindow {
         found: false,
@@ -1182,7 +1203,7 @@ pub async fn radar_matches(
          0) AS matches_filters
          FROM (SELECT *, COALESCE(({posted}), 0) AS posted,
                          COALESCE(({discovered}), 0) AS discovered
-               FROM ({SEARCH_INDEX}) WHERE in_country AND in_language AND {retained})
+               FROM ({SEARCH_INDEX}) WHERE {search_gate} AND {retained})
          ORDER BY {order}",
         week_window = week.predicate(),
         order = f.sort.clause(range.found)
@@ -1227,7 +1248,6 @@ pub async fn radar_matches(
         query = query.bind(n);
     }
 
-    let mut tx = pool.begin().await?;
     // Count before the saved country and language restrictions without
     // transferring every unrelated job. Keep both reads in one snapshot.
     let (retained, in_country): (i64, i64) = sqlx::query_as(&format!(
@@ -1250,9 +1270,33 @@ pub async fn radar_matches(
     let mut ids = Vec::new();
     for row in index {
         let id = row.id;
-        if results.include(row, f, f.sde2 || sde2_query) && ids.len() < limit {
+        if let Some(reasons) = explain.as_deref_mut() {
+            let fits = row
+                .experience_gap
+                .is_some_and(|gap| gap <= crate::search::EXPERIENCE_MARGIN);
+            let reason = if (row.status == "dismissed") != (f.status == "dismissed") {
+                "status"
+            } else if fits == f.outside_experience {
+                "experience"
+            } else if !row.in_window {
+                "window"
+            } else {
+                "filters"
+            };
+            reasons.insert(id, reason);
+        }
+        if results.include(row, f, f.sde2 || sde2_query) {
+            if let Some(reasons) = explain.as_deref_mut() {
+                reasons.insert(id, if ids.len() < limit { "shown" } else { "page" });
+            }
+            if ids.len() >= limit {
+                continue;
+            }
             ids.push(id);
         }
+    }
+    if explain.is_some() {
+        return Ok(results);
     }
     // The JSON array carries the SQL sort order through the primary-key lookup.
     results.items = sqlx::query_as::<_, Candidate>(
@@ -1261,7 +1305,6 @@ pub async fn radar_matches(
     .bind(serde_json::to_string(&ids)?)
     .fetch_all(&mut *tx)
     .await?;
-    tx.commit().await?;
     Ok(results)
 }
 
@@ -1284,6 +1327,10 @@ pub async fn prune_candidates(pool: &SqlitePool, older_than_secs: i64) -> anyhow
     let cutoff = now() - older_than_secs;
     let mut tx = pool.begin().await?;
     let res = sqlx::query("DELETE FROM candidates WHERE COALESCE(posted_at, detected_at) < ?")
+        .bind(cutoff)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM job_trace WHERE COALESCE(posted,first_at) < ?")
         .bind(cutoff)
         .execute(&mut *tx)
         .await?;

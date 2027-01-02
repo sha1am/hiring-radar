@@ -108,3 +108,6 @@ export const dismissCandidate = (id: number) =>
 
 export const markApplied = (id: number) =>
   req<{ status: string }>(`/api/candidate/${id}/applied`, { method: 'POST' })
+
+export const getCoverage = (params: string, lookup: boolean, signal: AbortSignal) =>
+  req<import('./types').Coverage>(`/api/coverage${lookup ? '/lookup' : ''}?${params}`, { signal })

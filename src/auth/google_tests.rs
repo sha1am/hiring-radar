@@ -411,6 +411,7 @@ async fn invited_account_shares_one_board_without_becoming_owner() {
         (setup, Some(enrollment.as_str())),
         (revoke, Some("")),
         ("/api/storage/public-key", None),
+        ("/api/coverage/lookup?lookup=42", None),
         ("/api/candidate/1/send", Some("")),
     ] {
         assert_eq!(

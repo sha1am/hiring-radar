@@ -51,6 +51,9 @@ pub struct Note {
 
 #[derive(Debug, Default)]
 pub struct Fetched {
+    pub collector: bool,
+    pub sample: bool,
+    pub traces: Vec<crate::coverage::Trace>,
     /// A board answered successfully, including an empty or unchanged one.
     pub checked: bool,
     /// Total examined, including known IDs skipped before fetching descriptions.

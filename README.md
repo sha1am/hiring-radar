@@ -45,6 +45,34 @@ to include roles advertised by years alone. The card shows **In range** when
 your experience earns full credit. You can combine this filter with any
 language and time window, then bookmark the result.
 
+### Find out why a job is missing
+
+Open **Status → Job coverage**, or choose **Missing a job?** on Radar. The
+owner can paste a public employer URL or a requisition ID. Lookup reads the
+local seven-day history and never visits the pasted link. A missing record
+can mean an expired job, a different URL or a gap in collection. A job with
+no record cannot be diagnosed as a scoring rejection.
+
+Select an employer or discovery path to compare Cloudflare and Render.
+Each opening counts once per source and requisition. **Trace this job** shows
+the first observation, processing, duplicate and alert information. Older
+records may have an unknown origin or an unavailable decision. The coverage
+index retains short listing metadata and decisions for seven days. It omits
+descriptions and résumé data.
+
+Choose an outcome to see examples. Each opening has one primary outcome.
+**Below scoring cutoff** shows the score and threshold at intake. **Radar
+minimum score** reflects a temporary filter. For a location, language,
+experience, time or minimum score exclusion, tick the preview checkbox to
+see which stored jobs would match with just that change. The preview never
+changes Search, the normal feed or alerts.
+
+Expand **Cloudflare** to review last successful checks, failures, rate limits
+and pending descriptions. Reports arrive about every four minutes over
+the authenticated machine endpoint. A rotating extra page checks selected
+healthy paginated boards every ten minutes. This is a sample of possible
+gaps. It cannot establish complete coverage of an employer's openings.
+
 ### Search and résumé matching
 
 Open **Search** to set active countries and programming languages. The initial

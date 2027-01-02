@@ -145,7 +145,15 @@ pub async fn ingest(
         None if watched.is_some() || search_match || repair.is_some_and(|h| h.stored) => {
             Tier::Marginal
         }
-        None => return Ok(Outcome::BelowFloor { score }),
+        None => {
+            return Ok(Outcome::BelowFloor {
+                score,
+                floor: live.score_floor,
+                tags: crate::tags::encode(&facts.stack),
+                years_min: facts.years_min,
+                years_max: facts.years_max,
+            })
+        }
     };
 
     let detected = repair.map_or(discovered, |h| h.first_seen);
